@@ -30,5 +30,8 @@ export default defineContentScript({
       ),
       cjkPunctVocabPath: browser.runtime.getURL('/cjk-punct-ja/vocab.json'),
     }))
+    // Notify the MAIN-world content script that isolated-world message handlers
+    // are mounted (handles cases where MAIN executes before ISOLATED at document_start).
+    window.dispatchEvent(new CustomEvent('bilingual-tube-proxy-ready'))
   },
 })
