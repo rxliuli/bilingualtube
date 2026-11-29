@@ -370,6 +370,19 @@ interface SentenceSplitRule {
   sentenceEndRegex: RegExp
   commaRegex: RegExp
   specialTags: string[]
+  /**
+   * Minimum estimated trailing silence (seconds) after a single-word token to
+   * treat it as a clause/sentence boundary when a comma-less buffer exceeds
+   * `maxLength`. Only set for space-delimited word-level tracks; CJK already
+   * uses a tight `hardMaxLength` (60) over multi-character tokens.
+   */
+  pauseSplitThresholdSeconds?: number
+  /**
+   * Minimum character count required on both sides of a pause split so neither
+   * half collapses into a tiny fragment (e.g. a leading "So" or trailing
+   * "highlights?").
+   */
+  minPauseSplitLength?: number
 }
 
 function getDefaultSentenceSplitRule(): SentenceSplitRule {
@@ -386,6 +399,8 @@ function getDefaultSentenceSplitRule(): SentenceSplitRule {
     sentenceEndRegex: /[.!?]$/,
     commaRegex: /[,;]$/,
     specialTags: ['[Music]', '[Applause]'],
+    pauseSplitThresholdSeconds: 0.45,
+    minPauseSplitLength: 25,
   }
 }
 
@@ -421,8 +436,49 @@ function getSentenceSplitRule(lang: string): SentenceSplitRule {
 
 const TIME_GAP_THRESHOLD = 2
 
+// Approximate speaking time per letter for single-word ASR tokens (~20 chars/s).
+// Subtracting this from a word's onset-to-onset span isolates the trailing
+// pause even though `convertYoutubeToStandardFormat` stretches each word's
+// `end` to the next word's `start`.
+const ESTIMATED_SECONDS_PER_LETTER = 0.05
+const HARD_MAX_FALLBACK_PAUSE_SECONDS = 0.2
+
 // Common abbreviations whose trailing period does not terminate a sentence.
 const ABBREVIATION_END_RE = /\b(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|vs|etc|e\.g|i\.e)\.$/i
+
+/**
+ * Estimate the trailing silence after a single-word ASR token by subtracting
+ * its approximate spoken duration from its onset-to-onset span.
+ *
+ * Returns `0` for multi-word block captions, stage tags (`[music]`), digit
+ * tokens (`70%`, `2026`), and ALL-CAPS acronyms (`AI`, `USA`), whose spoken
+ * duration does not scale linearly with character count.
+ */
+function estimateTrailingPause(
+  token: TimedToken,
+  nextToken?: TimedToken,
+): number {
+  if (/\s|\d|^\[/.test(token.text)) {
+    return 0
+  }
+  const letters = token.text.replace(/[^\p{L}]/gu, '')
+  if (letters.length === 0) {
+    return 0
+  }
+  if (
+    letters.length >= 2 &&
+    letters === letters.toUpperCase() &&
+    letters !== letters.toLowerCase()
+  ) {
+    return 0
+  }
+  const span = Math.max(
+    0,
+    (nextToken ? Math.max(token.end, nextToken.start) : token.end) -
+      token.start,
+  )
+  return span - letters.length * ESTIMATED_SECONDS_PER_LETTER
+}
 
 /**
  * Interpolate timestamps across sub-segments of a single token proportionally
@@ -540,12 +596,75 @@ export function sentencesInSubtitles(
     lastCommaIndex = -1
   }
 
-  function splitAtLastComma() {
+  function splitAtIndex(splitIdx: number) {
     sentences.push(
-      mergeTokens(current.slice(0, lastCommaIndex + 1), rule.separator),
+      mergeTokens(current.slice(0, splitIdx + 1), rule.separator),
     )
-    current = current.slice(lastCommaIndex + 1)
+    current = current.slice(splitIdx + 1)
     lastCommaIndex = -1
+    for (let j = 0; j < current.length; j++) {
+      const tok = current[j]
+      if (tok && rule.commaRegex.test(tok.text)) {
+        lastCommaIndex = j
+      }
+    }
+  }
+
+  function hasEnoughTrailingChars(
+    splitIdx: number,
+    nextTokenIdx: number,
+    minChars: number,
+  ): boolean {
+    let remaining = 0
+    for (let k = splitIdx + 1; k < current.length; k++) {
+      const tok = current[k]
+      if (!tok) continue
+      remaining += tok.text.length + (remaining > 0 ? rule.separator.length : 0)
+      if (remaining >= minChars) return true
+    }
+    let prevTok = current[current.length - 1]
+    for (let k = nextTokenIdx; k < normalizedTokens.length; k++) {
+      const tok = normalizedTokens[k]
+      if (!tok) continue
+      if (prevTok && tok.start - prevTok.end > TIME_GAP_THRESHOLD) break
+      if (rule.specialTags.includes(tok.text)) break
+      if (rule.sentenceStartRegex.test(tok.text)) break
+      remaining += tok.text.length + (remaining > 0 ? rule.separator.length : 0)
+      if (remaining >= minChars) return true
+      if (rule.sentenceEndRegex.test(tok.text)) break
+      prevTok = tok
+    }
+    return remaining >= minChars
+  }
+
+  function findBestPauseIndex(
+    nextTokenIdx: number,
+    threshold: number,
+    minSideChars: number,
+  ): number {
+    let bestIdx = -1
+    let bestPause = -Infinity
+    let prefixLen = 0
+    for (let j = 0; j < current.length; j++) {
+      const tok = current[j]
+      if (!tok) continue
+      prefixLen += tok.text.length + (j > 0 ? rule.separator.length : 0)
+      if (prefixLen < minSideChars) continue
+      const nextTok =
+        j + 1 < current.length
+          ? current[j + 1]
+          : normalizedTokens[nextTokenIdx]
+      const pause = estimateTrailingPause(tok, nextTok)
+      if (
+        pause >= threshold - 1e-9 &&
+        pause >= bestPause - 1e-9 &&
+        hasEnoughTrailingChars(j, nextTokenIdx, minSideChars)
+      ) {
+        bestPause = pause
+        bestIdx = j
+      }
+    }
+    return bestIdx
   }
 
   for (let i = 0; i < normalizedTokens.length; i++) {
@@ -588,7 +707,31 @@ export function sentencesInSubtitles(
 
     const currentLen = getCurrentLength(current)
     if (currentLen > rule.maxLength && lastCommaIndex >= 0) {
-      splitAtLastComma()
+      splitAtIndex(lastCommaIndex)
+    } else if (
+      currentLen > rule.maxLength &&
+      rule.pauseSplitThresholdSeconds !== undefined
+    ) {
+      const minSideChars = rule.minPauseSplitLength ?? 0
+      const pauseIdx = findBestPauseIndex(
+        i + 1,
+        rule.pauseSplitThresholdSeconds,
+        minSideChars,
+      )
+      if (pauseIdx >= 0) {
+        splitAtIndex(pauseIdx)
+      } else if (currentLen > rule.hardMaxLength) {
+        const softPauseIdx = findBestPauseIndex(
+          i + 1,
+          HARD_MAX_FALLBACK_PAUSE_SECONDS,
+          minSideChars,
+        )
+        if (softPauseIdx >= 0) {
+          splitAtIndex(softPauseIdx)
+        } else {
+          emitCurrent()
+        }
+      }
     } else if (currentLen > rule.hardMaxLength) {
       emitCurrent()
     }

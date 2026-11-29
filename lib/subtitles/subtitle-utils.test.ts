@@ -802,6 +802,172 @@ describe('subtitle-utils', () => {
       )
       expect(longestInEpisode.text.length).toBeLessThanOrEqual(250)
     })
+    // Regression: when sherpa-en misses sentence boundaries on grammatically
+    // fluid text (e.g. "copy of | the evidence" and "from the future | funny
+    // that" in https://www.youtube.com/watch?v=Had58sqZzKk @ 892.8s), the
+    // comma-less buffer used to balloon to 201 chars (4 subtitle lines) even
+    // though YouTube's word timestamps clearly contain 0.64s and 0.84s speech
+    // pauses at both boundaries.
+    it('should split over-length comma-less cues at estimated speech pauses (Had58sqZzKk)', () => {
+      const tokens: TimedToken[] = [
+        { start: 892.8, end: 893.079, text: 'And' },
+        { start: 893.079, end: 893.32, text: 'you' },
+        { start: 893.32, end: 893.759, text: 'possessed' },
+        { start: 893.759, end: 893.92, text: 'a' },
+        { start: 893.92, end: 894.839, text: 'one-of-a-kind' },
+        { start: 894.839, end: 895.199, text: 'pendant' },
+        { start: 895.199, end: 895.399, text: 'from' },
+        { start: 895.399, end: 896.12, text: 'Rene' },
+        { start: 896.12, end: 896.399, text: 'that' },
+        { start: 896.399, end: 896.72, text: 'I' },
+        { start: 896.72, end: 896.92, text: 'had' },
+        { start: 896.92, end: 897.16, text: 'the' },
+        { start: 897.16, end: 897.68, text: 'only' },
+        { start: 897.68, end: 898.32, text: 'existing' },
+        { start: 898.32, end: 898.72, text: 'copy' },
+        { start: 898.72, end: 899.36, text: 'of' }, // 0.64s span (est. 0.54s pause)
+        { start: 899.36, end: 899.519, text: 'the' },
+        { start: 899.519, end: 899.959, text: 'evidence' },
+        { start: 899.959, end: 900.36, text: 'piled' },
+        { start: 900.36, end: 900.6, text: 'up' },
+        { start: 900.6, end: 900.839, text: 'once' },
+        { start: 900.839, end: 901.04, text: 'we' },
+        { start: 901.04, end: 901.56, text: 'realized' },
+        { start: 901.56, end: 901.68, text: 'that' },
+        { start: 901.68, end: 901.8, text: 'you' },
+        { start: 901.8, end: 902.0, text: 'were' },
+        { start: 902.0, end: 902.199, text: 'from' },
+        { start: 902.199, end: 902.36, text: 'the' },
+        { start: 902.36, end: 903.199, text: 'future' }, // 0.84s span (est. 0.54s pause)
+        { start: 903.199, end: 903.519, text: 'funny' },
+        { start: 903.519, end: 903.639, text: 'that' },
+        { start: 903.639, end: 903.8, text: 'you' },
+        { start: 903.8, end: 904.04, text: 'put' },
+        { start: 904.04, end: 904.199, text: 'so' },
+        { start: 904.199, end: 904.44, text: 'much' },
+        { start: 904.44, end: 904.639, text: 'thought' },
+        { start: 904.639, end: 904.92, text: 'into' },
+        { start: 904.92, end: 905.639, text: 'me,' },
+        { start: 905.639, end: 905.839, text: 'but' },
+        { start: 905.839, end: 906.079, text: 'never' },
+        { start: 906.079, end: 906.36, text: 'paid' },
+        { start: 906.36, end: 906.6, text: 'enough' },
+        { start: 906.6, end: 907.04, text: 'attention' },
+        { start: 907.04, end: 907.24, text: 'to' },
+        { start: 907.24, end: 907.88, text: 'Saber' },
+        { start: 907.88, end: 908.079, text: 'to' },
+        { start: 908.079, end: 908.44, text: 'figure' },
+        { start: 908.44, end: 908.68, text: 'her' },
+        { start: 908.68, end: 909.199, text: 'out.' },
+      ]
+      const cues = sentencesInSubtitles(tokens, 'en')
+      expect(cues.map((c) => c.text)).toEqual([
+        'And you possessed a one-of-a-kind pendant from Rene that I had the only existing copy of',
+        'the evidence piled up once we realized that you were from the future',
+        'funny that you put so much thought into me, but never paid enough attention to Saber to figure her out.',
+      ])
+      for (const [i, cue] of cues.entries()) {
+        expect(cue.end).toBeGreaterThanOrEqual(cue.start)
+        const prev = cues[i - 1]
+        if (prev) {
+          expect(cue.start).toBeGreaterThanOrEqual(prev.end - 1e-9)
+        }
+      }
+    })
+    it('should not create tiny leading or trailing fragments when pause-splitting', () => {
+      const words = [
+        { text: 'So', dur: 0.9 }, // long pause on 2-char lead word -> must not split off "So"
+        { text: 'why', dur: 0.2 },
+        { text: "don't", dur: 0.2 },
+        { text: 'you', dur: 0.16 },
+        { text: 'keep', dur: 0.2 },
+        { text: 'putting', dur: 0.24 },
+        { text: 'all', dur: 0.16 },
+        { text: 'these', dur: 0.2 },
+        { text: 'photos', dur: 0.24 },
+        { text: 'in', dur: 0.12 },
+        { text: 'strict', dur: 0.24 },
+        { text: 'chronological', dur: 0.4 },
+        { text: 'order', dur: 0.2 },
+        { text: 'and', dur: 0.12 },
+        { text: 'when', dur: 0.16 },
+        { text: 'I', dur: 0.12 },
+        { text: 'come', dur: 0.2 },
+        { text: 'back', dur: 0.2 },
+        { text: 'you', dur: 0.16 },
+        { text: 'can', dur: 0.16 },
+        { text: 'give', dur: 0.2 },
+        { text: 'me', dur: 0.16 },
+        { text: 'more', dur: 0.85 }, // long pause right before 1-word end -> must not orphan "highlights?"
+        { text: 'highlights?', dur: 0.5 },
+      ]
+      let t = 0
+      const tokens: TimedToken[] = words.map((w) => {
+        const start = t
+        t += w.dur
+        return { start, end: t, text: w.text }
+      })
+      const cues = sentencesInSubtitles(tokens, 'en')
+      expect(cues.map((c) => c.text)).toEqual([
+        "So why don't you keep putting all these photos in strict chronological order and when I come back you can give me more highlights?",
+      ])
+    })
+    it('should ignore digits and ALL-CAPS acronyms when estimating speech pauses', () => {
+      const words = [
+        { text: 'Reports', dur: 0.3 },
+        { text: 'now', dur: 0.2 },
+        { text: 'suggest', dur: 0.3 },
+        { text: 'the', dur: 0.15 },
+        { text: 'bloc', dur: 0.2 },
+        { text: 'is', dur: 0.15 },
+        { text: 'on', dur: 0.15 },
+        { text: 'track', dur: 0.25 },
+        { text: 'to', dur: 0.12 },
+        { text: 'control', dur: 0.3 },
+        { text: 'nearly', dur: 0.25 },
+        { text: '70%', dur: 0.9 }, // "seventy percent" takes ~0.9s to say, not a pause
+        { text: 'of', dur: 0.12 },
+        { text: 'global', dur: 0.28 },
+        { text: 'AI', dur: 0.7 }, // spelled out "A-I", not a pause
+        { text: 'and', dur: 0.14 },
+        { text: 'USA', dur: 0.85 }, // spelled out "U-S-A", not a pause
+        { text: 'gold', dur: 0.2 },
+        { text: 'reserves', dur: 0.35 },
+        { text: 'across', dur: 0.25 },
+        { text: 'every', dur: 0.22 },
+        { text: 'region', dur: 0.28 },
+        { text: 'today.', dur: 0.4 },
+      ]
+      let t = 0
+      const tokens: TimedToken[] = words.map((w) => {
+        const start = t
+        t += w.dur
+        return { start, end: t, text: w.text }
+      })
+      const cues = sentencesInSubtitles(tokens, 'en')
+      expect(cues).toHaveLength(1)
+      expect(cues[0]!.text).toContain('70% of global AI and USA gold reserves')
+    })
+    it('should fall back to a softer pause when an unpunctuated run exceeds hardMaxLength', () => {
+      const words: Array<{ text: string; dur: number }> = [
+        ...'we talked about how the system handles every incoming request across the network layer'
+          .split(' ')
+          .map((text) => ({ text, dur: 0.2 })),
+        { text: 'quickly', dur: 0.65 }, // 7 letters -> 0.30s est. pause (below 0.45s, above 0.20s soft fallback)
+        ...'and then forwards the validated payload downstream so each worker can persist the state without losing ordering guarantees during heavy traffic spikes in production clusters everywhere across all regions'
+          .split(' ')
+          .map((text) => ({ text, dur: 0.2 })),
+      ]
+      let t = 0
+      const tokens: TimedToken[] = words.map((w) => {
+        const start = t
+        t += w.dur
+        return { start, end: t, text: w.text }
+      })
+      const cues = sentencesInSubtitles(tokens, 'en')
+      expect(cues.length).toBeGreaterThanOrEqual(2)
+      expect(cues[0]!.text.endsWith('quickly')).toBe(true)
+    })
   })
   describe('Japanese subtitle merge', () => {
     // https://www.youtube.com/watch?v=O_ykW5H2HEg
