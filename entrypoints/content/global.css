@@ -9,7 +9,10 @@ html[data-bilingualtube-enabled="true"] #movie_player:not(:has(.ytp-live)) #ytp-
   /* Match native .caption-window so YouTube UI (settings menu, end cards,
      etc.) layers above the overlay just like it does over native captions. */
   z-index: 41;
-  touch-action: none;
+  /* Pass pointer/touch events through to the video element underneath so
+     clicking anywhere in the overlay region still toggles play/pause. */
+  pointer-events: none;
+  user-select: none;
   text-align: center;
   overflow: hidden;
   width: 65%;
