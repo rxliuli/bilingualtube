@@ -1,5 +1,6 @@
 import { defineCustomEventMessaging } from '@webext-core/messaging/page'
 import type { Settings } from './settings'
+import type { SubtitleReportContext } from './subtitles/errorReport'
 
 export const eventMessager = defineCustomEventMessaging<{
   translate(texts: string[]): Promise<string[]>
@@ -7,9 +8,10 @@ export const eventMessager = defineCustomEventMessaging<{
   settingsChanged(): void
   getPunctuationOptions(): {
     wasmUrl: string
-    sherpaModelPath: string
-    sherpaVocabPath: string
+    enPunctModelPath: string
+    enPunctVocabPath: string
   }
+  getSubtitleReportContext(): SubtitleReportContext | null
 }>({
   namespace: 'bilingual-tube-event-message',
 })

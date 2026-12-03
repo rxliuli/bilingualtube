@@ -75,7 +75,7 @@ describe('subtitle-utils', () => {
     // Podcast track that is 12% punctuated overall but contains 8 runs of
     // 50-105 unpunctuated words (casual guest speech). Must route through
     // sherpa-en so those runs don't collapse into giant cues.
-    it('should route partially punctuated podcast ASR through sherpa-en', async () => {
+    it('should route partially punctuated podcast ASR through en-punct', async () => {
       const data = convertYoutubeToStandardFormat(
         (await import('./assets/timedtext-JMNIQDLrVp0.json'))
           .default as GetTimedtextResp,
@@ -87,7 +87,7 @@ describe('subtitle-utils', () => {
         kind: 'asr',
         data,
       })
-      expect(track).toEqual({ lang: 'en', mode: 'sherpa-en' })
+      expect(track).toEqual({ lang: 'en', mode: 'en-punct' })
     })
     it('should not flag long fully-punctuated tracks', async () => {
       const data = convertYoutubeToStandardFormat(
@@ -417,10 +417,11 @@ describe('subtitle-utils', () => {
 
       const targetIndex = r2.findLastIndex((t) => t.text.includes('share'))
       expect(r2[targetIndex]).toEqual({
-        start: 149.92,
-        end: 159.239,
-        text: "You've been on one Spike, and that's my fair share Starlight.",
+        start: 152.12,
+        end: 158.239,
+        text: "And that's my fair share.",
       } satisfies TimedToken)
+      expect(r2[targetIndex - 1]?.text).toMatch(/You've been on one,? Spike\./)
     })
     // Should handle [laughter] and [applause] tags correctly
     it('Should handle [laughter] and [applause] tags correctly', async () => {
@@ -439,7 +440,7 @@ describe('subtitle-utils', () => {
       expect(contents.slice(flutterIdx - 3, flutterIdx + 1)).toEqual([
         expect.stringMatching(/got the music in[.,]?$/i),
         '[Applause]',
-        'you.',
+        expect.stringMatching(/^you\.$/i),
         expect.stringMatching(/you did it,? Flutter Shot\.?/i),
       ])
     })
@@ -748,7 +749,7 @@ describe('subtitle-utils', () => {
       const data = splitBlockTokensToWords(convertYoutubeToStandardFormat(resp))
       expect(
         resolveSubtitleTrack({ rawLang: 'en', tlang: null, kind: 'asr', data }),
-      ).toEqual({ lang: 'en', mode: 'sherpa-en' })
+      ).toEqual({ lang: 'en', mode: 'en-punct' })
 
       let restored: TimedToken[] = []
       let prevLen = 0
@@ -1155,11 +1156,11 @@ describe('subtitle-utils', () => {
     })
   })
   describe('resolveSubtitleTrack', () => {
-    it('routes English ASR without punctuation to the sherpa-en model', () => {
+    it('routes English ASR without punctuation to the en-punct model', () => {
       const data = [{ start: 0, end: 1, text: 'hello world how are you' }]
       expect(resolveSubtitleTrack({ rawLang: 'en', tlang: null, kind: 'asr', data })).toEqual({
         lang: 'en',
-        mode: 'sherpa-en',
+        mode: 'en-punct',
       })
     })
     it('routes already-punctuated English ASR to sentence grouping', () => {
@@ -1213,14 +1214,14 @@ describe('subtitle-utils', () => {
     // language (e.g. `lang=th` on music video 0eRZEu5ZrVM), leaving unpunctuated
     // English text outside the `sherpa-en` path. Detect English from the actual
     // text and route through `sherpa-en`.
-    it('routes English ASR mislabeled as Thai through sherpa-en', async () => {
+    it('routes English ASR mislabeled as Thai through en-punct', async () => {
       const resp = (await import('./assets/timedtext-0eRZEu5ZrVM.json'))
         .default as GetTimedtextResp
       const data = convertYoutubeToStandardFormat(resp)
       expect(looksLikeEnglish(data)).toBe(true)
       expect(
         resolveSubtitleTrack({ rawLang: 'th', tlang: null, kind: 'asr', data }),
-      ).toEqual({ lang: 'en', mode: 'sherpa-en' })
+      ).toEqual({ lang: 'en', mode: 'en-punct' })
 
       let restored = data
       for await (const processed of restorePunctuation(data)) {

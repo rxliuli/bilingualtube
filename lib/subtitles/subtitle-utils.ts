@@ -1,4 +1,4 @@
-import type { TimedToken } from './PunctuationRestorationModel'
+import { isCensorToken, type TimedToken } from './PunctuationRestorationModel'
 import type { GetTimedtextResp } from './youtube-types'
 import { normalizeLanguageCode } from '@/lib/translate/lang'
 
@@ -67,10 +67,14 @@ export const MIN_UNPUNCTUATED_SPAN_WORDS = 30
 /**
  * Match bracketed stage/sound-effect tokens like `[Music]`, `[music]`,
  * `[Applause]`, `[singing]`, `[music and singing]`, or `>> [music]`.
+ *
+ * Excludes YouTube's censored profanity placeholders (`[ __ ]`, often using
+ * NBSP `\u00a0`), which are real spoken words rather than stage directions.
  */
 const STAGE_TAG_TOKEN_RE = /^(?:>>\s*)?\[[^\]]+\]$/
 
 export function isStageTagToken(text: string): boolean {
+  if (isCensorToken(text)) return false
   return STAGE_TAG_TOKEN_RE.test(text.trim())
 }
 
@@ -112,16 +116,24 @@ export function findUnpunctuatedSpans(
 
     let tokenHasPunct = false
     let tokenWords = 0
-    for (const rawWord of token.text.trim().split(/\s+/)) {
-      if (!rawWord || rawWord === '>>') continue
-      const text = rawWord.replace(/\d[.,]\d/g, '')
-      if (/[,?!]/.test(text)) {
-        hasAnyPunct = true
-      }
-      if (/[.,!?;]/.test(text)) {
+    if (isCensorToken(token.text)) {
+      if (/[.,!?;]/.test(token.text)) {
         tokenHasPunct = true
       } else {
-        tokenWords++
+        tokenWords = 1
+      }
+    } else {
+      for (const rawWord of token.text.trim().split(/\s+/)) {
+        if (!rawWord || rawWord === '>>') continue
+        const text = rawWord.replace(/\d[.,]\d/g, '')
+        if (/[,?!]/.test(text)) {
+          hasAnyPunct = true
+        }
+        if (/[.,!?;]/.test(text)) {
+          tokenHasPunct = true
+        } else {
+          tokenWords++
+        }
       }
     }
 
@@ -294,12 +306,12 @@ export function hasMissingPunctuation(
 
 /**
  * How a subtitle track should be processed before display.
- * - `sherpa-en`: run English punctuation-restoration model on bare runs
+ * - `en-punct`: run English decoupled-fusion punctuation + 1D DP model on bare runs
  * - `sentences`: split block-level segs and group into sentences using built-in
  *   punctuation, speech pauses, and length bounds (no WASM model)
  * - `raw`: already line-level cues (manual captions), use as-is
  */
-export type SubtitleTrackMode = 'sherpa-en' | 'sentences' | 'raw'
+export type SubtitleTrackMode = 'en-punct' | 'sentences' | 'raw'
 
 export interface ResolvedSubtitleTrack {
   /** Effective BCP-47 language of the bytes we received. */
@@ -340,7 +352,7 @@ export function resolveSubtitleTrack(params: {
       lang !== 'en' && looksLikeEnglish(data) ? 'en' : lang
     if (effectiveLang === 'en') {
       return hasMissingPunctuation(data, 'en')
-        ? { lang: 'en', mode: 'sherpa-en' }
+        ? { lang: 'en', mode: 'en-punct' }
         : { lang: 'en', mode: 'sentences' }
     }
     // Non-English ASR (including Japanese, Chinese, Korean): segment directly

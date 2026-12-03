@@ -1,152 +1,219 @@
 import * as ort from 'onnxruntime-web/wasm'
-import { BPETokenizer } from './bpeTokenizer'
+import { CENSOR_PIECE, WordPieceTokenizer } from './wordPieceTokenizer'
+
+export const EN_PUNCT_MODEL_VERSION = 'en-punct-v1'
+
+export type PunctLabelId = 0 | 1 | 2 | 3
+export type PunctProbs = [number, number, number, number]
 
 export interface TimedToken {
   start: number
   end: number
   text: string
+  /** Calibrated [NONE, COMMA, PERIOD, QUESTION] probabilities from en-punct. */
+  punctProbs?: PunctProbs
+  /** Argmax label id (0=NONE, 1=COMMA, 2=PERIOD, 3=QUESTION) from en-punct. */
+  predictedLabel?: PunctLabelId
+  /** Original raw text before punctuation restoration (for feedback diffing). */
+  rawText?: string
+  /** Leading speaker marker (`>> `) if present on the raw token. */
+  speakerPrefix?: string
+  /** Whether the token is YouTube's censored profanity placeholder (`[ __ ]`). */
+  isCensor?: boolean
 }
 
 export interface AnnotatedToken extends TimedToken {
-  casedText: string
-  punctuation: string
-  caseType: 'LOWER' | 'UPPER' | 'CAP' | 'MIX'
+  punctuation: '' | ',' | '.' | '?'
   punctType: 'NONE' | 'COMMA' | 'PERIOD' | 'QUESTION'
+  punctProbs: PunctProbs
+  predictedLabel: PunctLabelId
 }
 
-// Punctuation and case mapping, indexed by the model's class id.
-// Tuples (not Records) so a lookup by a known class id is total.
-const PUNCT_MAP = [
-  '', // NO_PUNCT
-  ',', // COMMA
-  '.', // PERIOD
-  '?', // QUESTION
-] as const
+export interface PauseInputToken extends TimedToken {
+  /** True when immediately followed by a stage tag (`[Music]`, `[Applause]`, etc.). */
+  followedByStage?: boolean
+}
 
-const CASE_TYPE_MAP = ['LOWER', 'UPPER', 'CAP', 'MIX'] as const
+const PUNCT_MAP = ['', ',', '.', '?'] as const
 const PUNCT_TYPE_MAP = ['NONE', 'COMMA', 'PERIOD', 'QUESTION'] as const
 
-const CASE_MAP = [
-  (w: string) => w.toLowerCase(), // LOWER
-  (w: string) => w.toUpperCase(), // UPPER
-  (w: string) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase(), // CAP
-  (w: string) => w, // MIX_CASE
-] as const
+// Pause bucket constants — 100% aligned with `en-punct/model/pause.py`.
+export const PAUSE_MASK = 0
+export const PAUSE_FLUENT = 1
+export const PAUSE_SILENCE = 6
+export const PAUSE_STAGE_BOUNDARY = 7
 
-/** Class id the model predicts; missing / unknown ids fall back to class 0. */
-function classId(predicted: number | undefined): 0 | 1 | 2 | 3 {
-  return predicted === 1 || predicted === 2 || predicted === 3 ? predicted : 0
+const PAUSE_EDGES_SEC = [0.12, 0.28, 0.55, 0.95, 1.6] as const
+const EST_SECONDS_PER_CHAR = 0.05
+const MAX_EST_CHARS = 12
+const CENSOR_EST_CHARS = 4
+
+const SPEAKER_PREFIX_RE = /^(>>\s*)/
+const CENSOR_TOKEN_RE = /^\[\s*_+\s*\]$/u
+const ALNUM_RE = /[\p{L}\p{N}]/gu
+
+/**
+ * Match YouTube's censored profanity placeholder (`[ __ ]`, often using NBSP `\u00a0`).
+ * Unlike stage tags (`[Music]`), censor tokens are real spoken words and must flow
+ * through the English punctuation model as `[CENSOR]`.
+ */
+export function isCensorToken(text: string): boolean {
+  let s = text.trim()
+  const prefix = SPEAKER_PREFIX_RE.exec(s)
+  if (prefix) {
+    s = s.slice(prefix[0].length).trim()
+  }
+  s = s.replace(/[.,!?;:]+$/, '')
+  return CENSOR_TOKEN_RE.test(s)
+}
+
+function countSpokenChars(word: string, isCensor: boolean): number {
+  if (isCensor || word === CENSOR_PIECE) {
+    return CENSOR_EST_CHARS
+  }
+  const matches = word.match(ALNUM_RE)
+  const n = matches ? matches.length : 0
+  return Math.min(Math.max(n, 1), MAX_EST_CHARS)
+}
+
+export function estimateWordTrailingPause(
+  startSec: number,
+  nextStartSec: number | undefined,
+  word: string,
+  isCensor = false,
+): number {
+  if (nextStartSec === undefined) {
+    return 0
+  }
+  const onsetSpan = Math.max(0, nextStartSec - startSec)
+  const spoken = countSpokenChars(word, isCensor) * EST_SECONDS_PER_CHAR
+  return Math.max(0, onsetSpan - spoken)
+}
+
+export function pauseSecondsToBucket(estPause: number): number {
+  for (let i = 0; i < PAUSE_EDGES_SEC.length; i++) {
+    if (estPause < PAUSE_EDGES_SEC[i]!) {
+      return PAUSE_FLUENT + i
+    }
+  }
+  return PAUSE_SILENCE
+}
+
+export function computeWordPauseBuckets(tokens: PauseInputToken[]): number[] {
+  const n = tokens.length
+  const buckets: number[] = new Array(n)
+  for (let i = 0; i < n; i++) {
+    const cur = tokens[i]!
+    if (i === n - 1 || cur.followedByStage) {
+      buckets[i] = PAUSE_STAGE_BOUNDARY
+      continue
+    }
+    const next = tokens[i + 1]!
+    if (cur.start <= 0 && next.start <= 0) {
+      buckets[i] = PAUSE_MASK
+      continue
+    }
+    const isC = Boolean(cur.isCensor) || isCensorToken(cur.text)
+    const p = estimateWordTrailingPause(cur.start, next.start, cur.text, isC)
+    buckets[i] = pauseSecondsToBucket(p)
+  }
+  return buckets
+}
+
+function softmax4(
+  a: number,
+  b: number,
+  c: number,
+  d: number,
+): PunctProbs {
+  const m = Math.max(a, b, c, d)
+  const ea = Math.exp(a - m)
+  const eb = Math.exp(b - m)
+  const ec = Math.exp(c - m)
+  const ed = Math.exp(d - m)
+  const sum = ea + eb + ec + ed
+  return [ea / sum, eb / sum, ec / sum, ed / sum]
+}
+
+function argmax4(p: PunctProbs): PunctLabelId {
+  let bestIdx: PunctLabelId = 0
+  let bestVal = p[0]
+  if (p[1] > bestVal) {
+    bestVal = p[1]
+    bestIdx = 1
+  }
+  if (p[2] > bestVal) {
+    bestVal = p[2]
+    bestIdx = 2
+  }
+  if (p[3] > bestVal) {
+    bestIdx = 3
+  }
+  return bestIdx
 }
 
 export class PunctuationRestorationModel {
   private session: ort.InferenceSession | null = null
-  private maxSeqLength = 200
-  private maxTokensPerWindow = 180 // Leave room for <s> </s> tokens
-  private overlap = 30 // Token-level overlap
+  private maxSeqLength = 256
+  private maxInnerSubwords = 254 // Leave room for [CLS] and [SEP]
+  private overlapWords = 32
 
-  private tokenizer: BPETokenizer
-  constructor(tokenizer: BPETokenizer) {
+  private tokenizer: WordPieceTokenizer
+  constructor(tokenizer: WordPieceTokenizer) {
     this.tokenizer = tokenizer
   }
 
-  async load(modelPath: string, wasmUrl?: string) {
-    ort.env.wasm.wasmPaths = {
-      wasm: wasmUrl,
+  async load(modelPath: string, wasmUrl?: string): Promise<void> {
+    if (wasmUrl) {
+      ort.env.wasm.wasmPaths = {
+        wasm: wasmUrl,
+      }
     }
-    // Content scripts are never crossOriginIsolated, and the page CSP (e.g.
-    // YouTube's) can block the blob: workers the threaded runtime tries to
-    // spawn before falling back. Pin to 1 thread to skip that slow path.
+    // Content scripts are never crossOriginIsolated, and YouTube's CSP blocks
+    // blob: workers the threaded runtime tries to spawn before falling back.
+    // Pin to 1 thread to skip that slow path.
     ort.env.wasm.numThreads = 1
     ort.env.logLevel = 'error'
     this.session = await ort.InferenceSession.create(modelPath)
   }
 
-  /**
-   * Set window config (based on token count, not word count)
-   */
-  setWindowConfig(maxTokensPerWindow: number, overlap: number) {
-    if (maxTokensPerWindow > this.maxSeqLength - 20) {
-      console.warn(
-        `Window size ${maxTokensPerWindow} is too large, using ${
-          this.maxSeqLength - 20
-        }`,
-      )
-      this.maxTokensPerWindow = this.maxSeqLength - 20
-    } else {
-      this.maxTokensPerWindow = maxTokensPerWindow
+  setWindowConfig(maxSeqLength: number, overlapWords: number): void {
+    this.maxSeqLength = Math.max(16, Math.min(512, maxSeqLength))
+    this.maxInnerSubwords = Math.max(4, this.maxSeqLength - 2)
+    this.overlapWords = Math.max(1, Math.min(overlapWords, Math.floor(this.maxInnerSubwords / 3)))
+  }
+
+  private encodeTokenToSubwords(token: PauseInputToken): number[] {
+    if (token.isCensor || isCensorToken(token.text)) {
+      return [this.tokenizer.censorId]
     }
-    this.overlap = Math.min(overlap, maxTokensPerWindow / 3)
+    const words = token.text
+      .trim()
+      .split(/\s+/)
+      .filter((w) => w.length > 0)
+    if (words.length === 0) {
+      return [this.tokenizer.unkId]
+    }
+    const ids: number[] = []
+    for (const w of words) {
+      const subIds = this.tokenizer.encodeWord(w)
+      for (const id of subIds) {
+        ids.push(id)
+      }
+    }
+    return ids.length > 0 ? ids : [this.tokenizer.unkId]
   }
 
   /**
-   * Map model predictions back to input tokens while accounting for tokens that
-   * expand into multiple whitespace-separated words during BPE encoding (e.g.
-   * `>> Morning`, `going to`). Each token consumes exactly `subwordCounts[i]`
-   * prediction slots, so subsequent tokens never drift out of alignment.
-   */
-  private mapPredictionsToTokens(
-    tokens: TimedToken[],
-    subwordCounts: number[],
-    casePred: number[],
-    punctPred: number[],
-  ): AnnotatedToken[] {
-    let predIdx = 0
-    return tokens.map((token, i) => {
-      const count = subwordCounts[i] ?? 0
-      if (count <= 0) {
-        return {
-          ...token,
-          casedText: token.text,
-          punctuation: '',
-          caseType: 'MIX',
-          punctType: 'NONE',
-        }
-      }
-      // First subword supplies leading capitalization; last subword supplies
-      // trailing punctuation.
-      const caseType = classId(casePred[predIdx])
-      const punctType = classId(punctPred[predIdx + count - 1])
-      predIdx += count
-
-      return {
-        ...token,
-        casedText: CASE_MAP[caseType](token.text),
-        punctuation: PUNCT_MAP[punctType],
-        caseType: CASE_TYPE_MAP[caseType],
-        punctType: PUNCT_TYPE_MAP[punctType],
-      }
-    })
-  }
-
-  /**
-   * Count BPE tokens contributed by each input `TimedToken` (excluding `<s>`
-   * and `</s>`).
-   */
-  private measureTokenBpeLengths(tokens: TimedToken[]): number[] {
-    return tokens.map((token) => {
-      const words = token.text
-        .trim()
-        .split(/\s+/)
-        .filter((w) => w.length > 0)
-      let len = 0
-      for (const word of words) {
-        len += this.tokenizer.encodeWord(word).length
-      }
-      return len
-    })
-  }
-
-  /**
-   * Streaming processing: use AsyncGenerator for window-by-window output.
+   * Streaming window-by-window annotation with onset-to-onset pause fusion.
    *
    * Invariant: every input token `0..tokens.length - 1` is emitted exactly once
-   * in exact order (`results.length === tokens.length` on completion), even
-   * when long/OOV words shrink a window to fewer than `overlap` tokens.
+   * in exact order (`results.length === tokens.length` on completion).
    */
   async *annotate(
-    tokens: TimedToken[],
+    tokens: PauseInputToken[],
   ): AsyncGenerator<AnnotatedToken[], AnnotatedToken[]> {
-    if (!this.session || !this.tokenizer) {
+    if (!this.session) {
       throw new Error('Model not loaded. Call load() first.')
     }
     if (tokens.length === 0) {
@@ -154,43 +221,37 @@ export class PunctuationRestorationModel {
       return []
     }
 
-    const tokenBpeLens = this.measureTokenBpeLengths(tokens)
-    const totalBpeTokens =
-      2 + tokenBpeLens.reduce((sum, len) => sum + len, 0)
+    const pauseBuckets = computeWordPauseBuckets(tokens)
+    const tokenSubwords = tokens.map((t) => this.encodeTokenToSubwords(t))
+    const totalSubwords = tokenSubwords.reduce((sum, ids) => sum + ids.length, 0)
 
-    // If BPE token count is within limit, process directly
-    if (totalBpeTokens <= this.maxTokensPerWindow) {
-      const results = await this.processWindow(tokens)
+    if (totalSubwords <= this.maxInnerSubwords) {
+      const results = await this.processWindow(tokens, tokenSubwords, pauseBuckets)
       yield results
       return results
     }
 
     const findWindowEnd = (startIdx: number): number => {
       let endIdx = startIdx
-      let bpeCount = 2 // <s> + </s>
+      let subCount = 0
       while (endIdx < tokens.length) {
-        const nextLen = tokenBpeLens[endIdx] ?? 0
-        if (bpeCount + nextLen > this.maxTokensPerWindow) {
+        const nextLen = tokenSubwords[endIdx]!.length
+        if (subCount + nextLen > this.maxInnerSubwords) {
           break
         }
-        bpeCount += nextLen
+        subCount += nextLen
         endIdx++
       }
       return endIdx
     }
 
-    // Sliding window processing anchored on `nextEmitIdx` so no token can ever
-    // be dropped or duplicated regardless of window size.
     const results: AnnotatedToken[] = []
-    const overlapWords = Math.floor(this.overlap / 2)
     let nextEmitIdx = 0
 
     while (nextEmitIdx < tokens.length) {
-      let wordStart = Math.max(0, nextEmitIdx - overlapWords)
+      let wordStart = Math.max(0, nextEmitIdx - this.overlapWords)
       let wordEnd = findWindowEnd(wordStart)
 
-      // If left context filled the window before reaching `nextEmitIdx`, shrink
-      // left context until `tokens[nextEmitIdx]` fits.
       while (wordEnd <= nextEmitIdx && wordStart < nextEmitIdx) {
         wordStart = Math.min(
           nextEmitIdx,
@@ -198,15 +259,16 @@ export class PunctuationRestorationModel {
         )
         wordEnd = findWindowEnd(wordStart)
       }
-      // Single token longer than maxTokensPerWindow: process it alone (truncated
-      // to maxSeqLength inside processWindow).
       if (wordEnd <= nextEmitIdx) {
         wordStart = nextEmitIdx
         wordEnd = nextEmitIdx + 1
       }
 
-      const windowTokens = tokens.slice(wordStart, wordEnd)
-      const windowResults = await this.processWindow(windowTokens)
+      const windowResults = await this.processWindow(
+        tokens.slice(wordStart, wordEnd),
+        tokenSubwords.slice(wordStart, wordEnd),
+        pauseBuckets.slice(wordStart, wordEnd),
+      )
 
       const keepStart = nextEmitIdx - wordStart
       const available = windowResults.length - keepStart
@@ -214,19 +276,17 @@ export class PunctuationRestorationModel {
       if (wordEnd >= tokens.length) {
         keepEnd = windowResults.length
       } else {
-        // Keep full right-context overlap when possible; otherwise shrink right
-        // overlap so every window emits at least 1 new token.
         const rightOverlap =
-          available > overlapWords
-            ? overlapWords
+          available > this.overlapWords
+            ? this.overlapWords
             : Math.floor((available - 1) / 2)
         keepEnd = windowResults.length - rightOverlap
       }
 
       for (let i = keepStart; i < keepEnd; i++) {
-        const windowResult = windowResults[i]
-        if (windowResult) {
-          results.push(windowResult)
+        const item = windowResults[i]
+        if (item) {
+          results.push(item)
         }
       }
       nextEmitIdx += keepEnd - keepStart
@@ -241,169 +301,117 @@ export class PunctuationRestorationModel {
     return results
   }
 
-  /**
-   * Process a single window
-   */
-  private async processWindow(tokens: TimedToken[]): Promise<AnnotatedToken[]> {
-    if (!this.session || !this.tokenizer) {
+  private async processWindow(
+    tokens: PauseInputToken[],
+    tokenSubwords: number[][],
+    pauseBuckets: number[],
+  ): Promise<AnnotatedToken[]> {
+    if (!this.session) {
       throw new Error('Model not loaded. Call load() first.')
     }
 
-    const tokenIds: number[] = [this.tokenizer.pieceToId('<s>')]
-    const wordBoundaries: number[] = [0]
-    const subwordCounts: number[] = []
+    const inputIds: number[] = [this.tokenizer.clsId]
+    const pauseIds: number[] = [PAUSE_MASK]
+    const wordEndIdx: number[] = []
 
-    for (const token of tokens) {
-      const words = token.text
-        .trim()
-        .split(/\s+/)
-        .filter((w) => w.length > 0)
-      let encodedWords = 0
-      for (const word of words) {
-        const ids = this.tokenizer.encodeWord(word)
-        if (ids.length === 0) continue
-        wordBoundaries.push(tokenIds.length)
-        for (const id of ids) {
-          tokenIds.push(id)
+    for (let i = 0; i < tokens.length; i++) {
+      const subIds = tokenSubwords[i]!
+      const pBucket = pauseBuckets[i] ?? PAUSE_MASK
+      for (let j = 0; j < subIds.length; j++) {
+        if (inputIds.length >= this.maxSeqLength - 1) {
+          break
         }
-        encodedWords++
+        inputIds.push(subIds[j]!)
+        pauseIds.push(j === subIds.length - 1 ? pBucket : PAUSE_FLUENT)
       }
-      subwordCounts.push(encodedWords)
+      wordEndIdx.push(inputIds.length - 1)
     }
 
-    wordBoundaries.push(tokenIds.length)
-    tokenIds.push(this.tokenizer.pieceToId('</s>'))
+    inputIds.push(this.tokenizer.sepId)
+    pauseIds.push(PAUSE_MASK)
 
-    // Create valid_ids (only mark word boundary positions)
-    const validIds = new Array(this.maxSeqLength).fill(0)
-    for (const boundary of wordBoundaries) {
-      if (boundary < this.maxSeqLength) {
-        validIds[boundary] = 1
+    const seqLen = inputIds.length
+    const inputBig = new BigInt64Array(seqLen)
+    const pauseBig = new BigInt64Array(seqLen)
+    const maskBig = new BigInt64Array(seqLen)
+    for (let i = 0; i < seqLen; i++) {
+      inputBig[i] = BigInt(inputIds[i]!)
+      pauseBig[i] = BigInt(pauseIds[i]!)
+      maskBig[i] = 1n
+    }
+
+    const feeds: Record<string, ort.Tensor> = {
+      input_ids: new ort.Tensor('int64', inputBig, [1, seqLen]),
+      pause_ids: new ort.Tensor('int64', pauseBig, [1, seqLen]),
+      attention_mask: new ort.Tensor('int64', maskBig, [1, seqLen]),
+    }
+
+    const outputs = await this.session.run(feeds)
+    const logitsTensor = outputs['logits'] ?? outputs[this.session.outputNames[0]!]
+    if (!logitsTensor) {
+      throw new Error('EnPunctModel returned no logits output')
+    }
+    const logits = logitsTensor.data as Float32Array
+
+    return tokens.map((token, i) => {
+      const pos = wordEndIdx[i]!
+      const base = pos * 4
+      const probs: PunctProbs =
+        pos > 0 && base + 3 < logits.length
+          ? softmax4(
+              logits[base]!,
+              logits[base + 1]!,
+              logits[base + 2]!,
+              logits[base + 3]!,
+            )
+          : [1, 0, 0, 0]
+      const labelId = argmax4(probs)
+      return {
+        ...token,
+        punctProbs: probs,
+        predictedLabel: labelId,
+        punctuation: PUNCT_MAP[labelId],
+        punctType: PUNCT_TYPE_MAP[labelId],
       }
-    }
-
-    // Truncate to max sequence length
-    const truncatedTokenIds = tokenIds.slice(0, this.maxSeqLength)
-    const truncatedValidIds = validIds.slice(0, this.maxSeqLength)
-    const actualValidCount = truncatedValidIds.filter((v) => v === 1).length
-
-    // Padding
-    const paddedTokenIds = [...truncatedTokenIds]
-    while (paddedTokenIds.length < this.maxSeqLength) {
-      paddedTokenIds.push(0)
-    }
-
-    const paddedValidIds = [...truncatedValidIds]
-    while (paddedValidIds.length < this.maxSeqLength) {
-      paddedValidIds.push(0)
-    }
-
-    // Prepare model input
-    const inputTokenIds = new ort.Tensor(
-      'int32',
-      new Int32Array(paddedTokenIds),
-      [1, this.maxSeqLength],
-    )
-    const inputValidIds = new ort.Tensor(
-      'int32',
-      new Int32Array(paddedValidIds),
-      [1, this.maxSeqLength],
-    )
-    const labelLens = new ort.Tensor(
-      'int32',
-      new Int32Array([actualValidCount]),
-      [1],
-    )
-
-    // Run model — the sherpa punctuation model takes exactly these 3 inputs
-    // and returns case + punct logits, in that order.
-    const [tokenIdsName, validIdsName, labelLensName, ...extraInputs] =
-      this.session.inputNames
-    if (
-      !tokenIdsName ||
-      !validIdsName ||
-      !labelLensName ||
-      extraInputs.length > 0
-    ) {
-      throw new Error(
-        `Expected 3 model inputs, got ${this.session.inputNames.length}`,
-      )
-    }
-    const feeds: Record<string, ort.Tensor> = {}
-    feeds[tokenIdsName] = inputTokenIds
-    feeds[validIdsName] = inputValidIds
-    feeds[labelLensName] = labelLens
-
-    const results = await this.session.run(feeds)
-
-    // Parse output
-    const [caseLogitsName, punctLogitsName] = this.session.outputNames
-    if (!caseLogitsName || !punctLogitsName) {
-      throw new Error(
-        `Expected 2 model outputs, got ${this.session.outputNames.length}`,
-      )
-    }
-    const caseLogitsTensor = results[caseLogitsName]
-    const punctLogitsTensor = results[punctLogitsName]
-    if (!caseLogitsTensor || !punctLogitsTensor) {
-      throw new Error(
-        `Model returned no "${caseLogitsName}"/"${punctLogitsName}" output`,
-      )
-    }
-    const caseLogits = caseLogitsTensor.data as Float32Array
-    const punctLogits = punctLogitsTensor.data as Float32Array
-
-    const caseClasses = 4
-    const punctClasses = 4
-    const numPredictions = caseLogits.length / caseClasses
-
-    // Get prediction results (argmax)
-    const casePred: number[] = []
-    const punctPred: number[] = []
-
-    for (let i = 0; i < numPredictions; i++) {
-      const caseRow = caseLogits.subarray(
-        i * caseClasses,
-        (i + 1) * caseClasses,
-      )
-      let maxCaseIdx = 0
-      let maxCaseVal = -Infinity
-      for (const [j, v] of caseRow.entries()) {
-        if (v > maxCaseVal) {
-          maxCaseVal = v
-          maxCaseIdx = j
-        }
-      }
-      casePred.push(maxCaseIdx)
-
-      const punctRow = punctLogits.subarray(
-        i * punctClasses,
-        (i + 1) * punctClasses,
-      )
-      let maxPunctIdx = 0
-      let maxPunctVal = -Infinity
-      for (const [j, v] of punctRow.entries()) {
-        if (v > maxPunctVal) {
-          maxPunctVal = v
-          maxPunctIdx = j
-        }
-      }
-      punctPred.push(maxPunctIdx)
-    }
-
-    if (tokenIds.length > this.maxSeqLength) {
-      console.warn(
-        `⚠️ Input text is too long! Truncated from ${tokenIds.length} to ${this.maxSeqLength} tokens.`,
-      )
-    }
-
-    return this.mapPredictionsToTokens(tokens, subwordCounts, casePred, punctPred)
+    })
   }
 
-  /**
-   * Helper function: render annotated tokens as punctuated text
-   */
   renderAnnotatedTokens(tokens: AnnotatedToken[]): string {
-    return tokens.map((t) => t.casedText + t.punctuation).join(' ')
+    let sentenceStart = true
+    return tokens
+      .map((t) => {
+        const formatted = formatEnglishWordCase(
+          t.text,
+          sentenceStart,
+          Boolean(t.isCensor) || isCensorToken(t.text),
+        )
+        sentenceStart = t.punctuation === '.' || t.punctuation === '?'
+        return formatted + t.punctuation
+      })
+      .join(' ')
   }
+}
+
+const STANDALONE_I_RE = /^i(?:'(?:m|ll|ve|d))?$/
+
+export function formatEnglishWordCase(
+  rawWord: string,
+  sentenceStart: boolean,
+  isCensor: boolean,
+): string {
+  if (isCensor) {
+    return rawWord
+  }
+  if (STANDALONE_I_RE.test(rawWord)) {
+    return 'I' + rawWord.slice(1)
+  }
+  if (sentenceStart && rawWord) {
+    for (let i = 0; i < rawWord.length; i++) {
+      const ch = rawWord[i]!
+      if (/[a-zA-Z]/.test(ch)) {
+        return rawWord.slice(0, i) + ch.toUpperCase() + rawWord.slice(i + 1)
+      }
+    }
+  }
+  return rawWord
 }

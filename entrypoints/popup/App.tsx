@@ -1,7 +1,15 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { browser } from 'wxt/browser'
-import { Settings as SettingsIcon } from 'lucide-react'
+import {
+  ArrowLeft,
+  Check,
+  Copy,
+  ExternalLink,
+  Flag,
+  Settings as SettingsIcon,
+} from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import {
   NativeSelect,
@@ -13,7 +21,28 @@ import {
   setEnabled,
   setTargetLanguage,
 } from '@/lib/settings'
+import {
+  buildGitHubIssueUrl,
+  buildSubtitleErrorReport,
+  formatTimestamp,
+  serializeReportJsonl,
+  type SubtitleReportContext,
+} from '@/lib/subtitles/errorReport'
 import { langs, type ToLang } from '@/lib/translate/lang'
+
+async function fetchActiveTabReportContext(): Promise<SubtitleReportContext | null> {
+  try {
+    const tabs = await browser.tabs.query({ active: true, currentWindow: true })
+    const tabId = tabs[0]?.id
+    if (tabId === undefined) return null
+    const resp = (await browser.tabs.sendMessage(tabId, {
+      type: 'bilingualtube:getSubtitleReportContext',
+    })) as SubtitleReportContext | null | undefined
+    return resp && resp.tokens?.length ? resp : null
+  } catch {
+    return null
+  }
+}
 
 export function App() {
   const [enabled, setEnabledState] = useState(true)
@@ -22,15 +51,29 @@ export function App() {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
 
+  const [reportContext, setReportContext] =
+    useState<SubtitleReportContext | null>(null)
+  const [reportOpen, setReportOpen] = useState(false)
+  const [editedText, setEditedText] = useState('')
+  const [note, setNote] = useState('')
+  const [copied, setCopied] = useState(false)
+
   useEffect(() => {
     let active = true
 
-    async function loadSettings() {
+    async function loadInitialState() {
       try {
-        const settings = await getMergedSettings()
+        const [settings, ctx] = await Promise.all([
+          getMergedSettings(),
+          fetchActiveTabReportContext(),
+        ])
         if (active) {
           setEnabledState(settings.enabled ?? true)
           setTargetLanguageState(settings.to ?? 'en')
+          setReportContext(ctx)
+          if (ctx) {
+            setEditedText(ctx.cues.join('\n'))
+          }
           setLoading(false)
         }
       } catch {
@@ -40,12 +83,17 @@ export function App() {
       }
     }
 
-    void loadSettings()
+    void loadInitialState()
 
     return () => {
       active = false
     }
   }, [])
+
+  const reportResult = useMemo(() => {
+    if (!reportContext || !reportOpen) return null
+    return buildSubtitleErrorReport(reportContext, editedText, note)
+  }, [reportContext, reportOpen, editedText, note])
 
   async function handleToggle(nextEnabled: boolean) {
     setSaving(true)
@@ -80,6 +128,147 @@ export function App() {
     } catch {
       setError('Could not open settings. Please try again.')
     }
+  }
+
+  function handleOpenReport() {
+    if (!reportContext) return
+    setEditedText(reportContext.cues.join('\n'))
+    setNote('')
+    setCopied(false)
+    setReportOpen(true)
+  }
+
+  async function handleCopyJsonl() {
+    if (!reportResult?.ok) return
+    try {
+      await navigator.clipboard.writeText(
+        serializeReportJsonl(reportResult.report),
+      )
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2000)
+    } catch {
+      setError('Could not copy to clipboard.')
+    }
+  }
+
+  async function handleSubmitGitHub() {
+    if (!reportResult?.ok) return
+    try {
+      const url = buildGitHubIssueUrl(reportResult.report)
+      await browser.tabs.create({ url })
+      window.close()
+    } catch {
+      setError('Could not open GitHub issue page.')
+    }
+  }
+
+  if (reportOpen && reportContext) {
+    return (
+      <main className="w-96 space-y-3 p-4">
+        <header className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              type="button"
+              aria-label="Back"
+              onClick={() => setReportOpen(false)}
+            >
+              <ArrowLeft className="size-4" aria-hidden="true" />
+            </Button>
+            <div>
+              <h1 className="text-sm font-semibold tracking-tight">
+                Report Subtitle Split Issue
+              </h1>
+              <p className="text-xs text-muted-foreground">
+                {reportContext.videoId} @{' '}
+                {formatTimestamp(reportContext.windowStartSec)} ·{' '}
+                {reportContext.lang} · {reportContext.modelVersion}
+              </p>
+            </div>
+          </div>
+        </header>
+
+        <div className="space-y-2 border-t pt-3">
+          <Label
+            htmlFor="report-edited-text"
+            className="block text-xs leading-relaxed font-normal text-muted-foreground"
+          >
+            Fix punctuation (, . ?) or press Enter to split lines (keep words
+            unchanged)
+          </Label>
+          <textarea
+            id="report-edited-text"
+            rows={5}
+            value={editedText}
+            onChange={(e) => setEditedText(e.currentTarget.value)}
+            className="w-full rounded-md border bg-background px-2.5 py-2 text-xs leading-relaxed shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          />
+
+          {reportResult && !reportResult.ok ? (
+            <p className="text-xs text-destructive" role="alert">
+              {reportResult.error}
+            </p>
+          ) : (
+            <p className="text-xs text-muted-foreground">
+              {reportResult && reportResult.changedCount > 0
+                ? `${reportResult.changedCount} boundary/punctuation fix${reportResult.changedCount > 1 ? 'es' : ''} captured (ready for model fine-tuning).`
+                : 'No changes yet — edit punctuation or line breaks above.'}
+            </p>
+          )}
+
+          <Input
+            type="text"
+            placeholder="Optional note (e.g. speaker switch)"
+            value={note}
+            onChange={(e) => setNote(e.currentTarget.value)}
+            className="h-8 text-xs"
+          />
+
+          <div className="flex items-center gap-2 pt-1">
+            <Button
+              type="button"
+              size="sm"
+              className="flex-1"
+              disabled={!reportResult?.ok || reportResult.changedCount === 0}
+              onClick={() => {
+                void handleSubmitGitHub()
+              }}
+            >
+              <ExternalLink className="size-3.5" aria-hidden="true" />
+              Submit on GitHub
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={!reportResult?.ok}
+              onClick={() => {
+                void handleCopyJsonl()
+              }}
+            >
+              {copied ? (
+                <>
+                  <Check className="size-3.5" aria-hidden="true" />
+                  Copied
+                </>
+              ) : (
+                <>
+                  <Copy className="size-3.5" aria-hidden="true" />
+                  Copy JSONL
+                </>
+              )}
+            </Button>
+          </div>
+        </div>
+
+        {error && (
+          <p className="text-xs text-destructive" role="alert">
+            {error}
+          </p>
+        )}
+      </main>
+    )
   }
 
   return (
@@ -147,6 +336,26 @@ export function App() {
               ))}
           </NativeSelect>
         </div>
+
+        {reportContext && (
+          <div className="border-t pt-3">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="w-full justify-between text-xs"
+              onClick={handleOpenReport}
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <Flag className="size-3.5" aria-hidden="true" />
+                Report subtitle split issue
+              </span>
+              <span className="text-muted-foreground">
+                {formatTimestamp(reportContext.windowStartSec)}
+              </span>
+            </Button>
+          </div>
+        )}
       </div>
 
       {error && (

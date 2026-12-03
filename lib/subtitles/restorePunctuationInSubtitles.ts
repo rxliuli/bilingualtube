@@ -1,58 +1,69 @@
 import type { PublicPath } from 'wxt/browser'
-import { BPETokenizer } from './bpeTokenizer'
+import { WordPieceTokenizer } from './wordPieceTokenizer'
 import {
-  type TimedToken,
+  formatEnglishWordCase,
+  isCensorToken,
   PunctuationRestorationModel,
   type AnnotatedToken,
+  type PauseInputToken,
+  type TimedToken,
 } from './PunctuationRestorationModel'
 import { findUnpunctuatedSpans, isStageTagToken } from './subtitle-utils'
 
-const SPAN_CONTEXT_TOKENS = 10
+const SPAN_CONTEXT_TOKENS = 12
 const SPEAKER_PREFIX_RE = /^(>>\s+)/
 
 interface ModelInputEntry {
   origIdx: number
   speakerPrefix: string
-  token: TimedToken
+  isCensor: boolean
+  rawClean: string
+  token: PauseInputToken
 }
 
 /**
  * Merge a single model annotation back onto its exact original token.
  *
- * Only CAP (sentence-start) case predictions are honored: the model's
- * UPPER/LOWER predictions are noisy and would clobber YouTube's proper-noun
- * casing. Leading `>> ` speaker markers are preserved outside the capitalized
- * word so `>> morning` + CAP renders as `>> Morning`.
+ * Preserves YouTube ASR's original proper-noun capitalization and `[ __ ]`
+ * censor placeholders verbatim while applying sentence-start capitalization,
+ * standalone `i` -> `I`, and trailing punctuation, plus attaching calibrated
+ * `punctProbs` for the decoupled 1D DP cue decoder.
  */
 function applyAnnotationToOriginal(
   annotated: AnnotatedToken,
   original: TimedToken,
-  speakerPrefix: string,
+  entry: ModelInputEntry,
+  sentenceStart: boolean,
 ): TimedToken {
-  if (isStageTagToken(original.text) || /[.,!?]$/.test(original.text)) {
+  if (isStageTagToken(original.text)) {
     return original
   }
-  const cased =
-    annotated.caseType === 'CAP'
-      ? annotated.text.charAt(0).toUpperCase() + annotated.text.slice(1)
-      : annotated.text
+  const cased = formatEnglishWordCase(
+    entry.rawClean,
+    sentenceStart,
+    entry.isCensor,
+  )
   return {
     ...original,
-    text: speakerPrefix + cased + annotated.punctuation,
+    text: entry.speakerPrefix + cased + annotated.punctuation,
+    rawText: original.text,
+    speakerPrefix: entry.speakerPrefix || undefined,
+    isCensor: entry.isCensor || undefined,
+    punctProbs: annotated.punctProbs,
+    predictedLabel: annotated.predictedLabel,
   }
 }
 
 /**
- * Extract clean word tokens for `sherpa-en` from `tokens[start..end)`.
+ * Extract speech tokens for `en-punct` from `tokens[start..end)`.
  *
- * - Pure stage-tag tokens (`[Music]`, `[music]`, `[singing]`, `>> [music]`,
- *   etc.) are omitted so they never consume BPE budget, confuse the language
- *   model, or receive spurious punctuation like `[music],`.
+ * - Pure stage-tag tokens (`[Music]`, `[Applause]`, `>> [music]`, etc.) are
+ *   omitted from model input and mark `followedByStage = true` on the
+ *   preceding speech token so the pause encoder sees the real stage boundary.
+ * - Censored profanity placeholders (`[ __ ]`, often using NBSP `\u00a0`) are
+ *   kept as first-class speech tokens (`isCensor = true` -> `[CENSOR]`).
  * - Leading `>> ` speaker prefixes are stripped before inference and restored
- *   by `origIdx` afterwards so `>>` never becomes `<unk>` tokens or shifts word
- *   predictions.
- * - Existing trailing `[.,!?]+` are stripped so context tokens never double up
- *   punctuation.
+ *   by `origIdx` afterwards.
  */
 function buildModelInputs(
   tokens: TimedToken[],
@@ -62,49 +73,62 @@ function buildModelInputs(
   const entries: ModelInputEntry[] = []
   for (let i = start; i < end; i++) {
     const original = tokens[i]
-    if (!original || isStageTagToken(original.text)) {
+    if (!original) continue
+    if (isStageTagToken(original.text)) {
+      const prev = entries.at(-1)
+      if (prev) {
+        prev.token.followedByStage = true
+      }
       continue
     }
     const prefixMatch = SPEAKER_PREFIX_RE.exec(original.text)
     const speakerPrefix = prefixMatch?.[1] ?? ''
     const withoutPrefix = speakerPrefix
-      ? original.text.slice(speakerPrefix.length)
-      : original.text
-    const cleaned = withoutPrefix.replace(/[.,!?]+$/, '').trim()
+      ? original.text.slice(speakerPrefix.length).trim()
+      : original.text.trim()
+    const isCensor = isCensorToken(withoutPrefix)
+    const cleaned = withoutPrefix.replace(/[.,!?;:]+$/, '').trim()
     if (!cleaned) {
       continue
     }
     entries.push({
       origIdx: i,
       speakerPrefix,
-      token: { ...original, text: cleaned },
+      isCensor,
+      rawClean: cleaned,
+      token: {
+        ...original,
+        text: cleaned,
+        isCensor,
+        followedByStage: false,
+      },
     })
   }
   return entries
 }
 
-interface PunctuationOptions {
-  wasmUrl: string
-  sherpaModelPath: string
-  sherpaVocabPath: string
+export interface PunctuationOptions {
+  wasmUrl?: string
+  enPunctModelPath?: string
+  enPunctVocabPath?: string
 }
 
 async function createModel(options?: PunctuationOptions) {
   const t0 = performance.now()
-  const tokenizer = new BPETokenizer()
+  const tokenizer = new WordPieceTokenizer()
   await tokenizer.load(
-    options?.sherpaVocabPath ??
-      ('/sherpa-onnx-online-punct-en-2024-08-06/bpe.vocab' satisfies PublicPath),
+    options?.enPunctVocabPath ??
+      ('/en-punct/vocab.txt' satisfies PublicPath),
   )
   const t1 = performance.now()
   const model = new PunctuationRestorationModel(tokenizer)
   await model.load(
-    options?.sherpaModelPath ??
-      ('/sherpa-onnx-online-punct-en-2024-08-06/model.int8.onnx' satisfies PublicPath),
+    options?.enPunctModelPath ??
+      ('/en-punct/model.int8.onnx' satisfies PublicPath),
     options?.wasmUrl,
   )
   console.log(
-    `[BilingualTube] sherpa-en model loaded: tokenizer ${(t1 - t0).toFixed(0)}ms, session ${(performance.now() - t1).toFixed(0)}ms`,
+    `[BilingualTube] en-punct model loaded: tokenizer ${(t1 - t0).toFixed(0)}ms, session ${(performance.now() - t1).toFixed(0)}ms`,
   )
   return model
 }
@@ -112,17 +136,16 @@ async function createModel(options?: PunctuationOptions) {
 // Loaded sessions are cached for the lifetime of the page: WASM compile +
 // ONNX session init costs seconds on a busy YouTube tab and would otherwise
 // be paid again for every video in the same SPA session.
-let sherpaModelPromise: Promise<PunctuationRestorationModel> | null = null
+let enPunctModelPromise: Promise<PunctuationRestorationModel> | null = null
 
-export function getSherpaModel(options?: PunctuationOptions) {
-  if (!sherpaModelPromise) {
-    sherpaModelPromise = createModel(options)
-    // Clear on failure so the next video retries instead of caching the error.
-    sherpaModelPromise.catch(() => {
-      sherpaModelPromise = null
+export function getEnPunctModel(options?: PunctuationOptions) {
+  if (!enPunctModelPromise) {
+    enPunctModelPromise = createModel(options)
+    enPunctModelPromise.catch(() => {
+      enPunctModelPromise = null
     })
   }
-  return sherpaModelPromise
+  return enPunctModelPromise
 }
 
 /**
@@ -131,7 +154,7 @@ export function getSherpaModel(options?: PunctuationOptions) {
  *
  * For partially punctuated tracks (e.g. YouTube Gemini ASR with a few
  * unpunctuated stretches), only the unpunctuated spans (plus a small window of
- * surrounding context) are passed through `sherpa-en`. Already-punctuated
+ * surrounding context) are passed through `en-punct`. Already-punctuated
  * regions stay 100% verbatim. Yields progressively longer prefixes of the
  * full track so downstream `mergeRestorationUpdate` keeps index alignment
  * invariant at every step.
@@ -152,7 +175,7 @@ export async function* restorePunctuation(
     return copy
   }
 
-  const model = await getSherpaModel(options)
+  const model = await getEnPunctModel(options)
   const output = tokens.slice()
   let lastYieldedFrontier = 0
 
@@ -166,6 +189,7 @@ export async function* restorePunctuation(
 
     const modelInputs = entries.map((e) => e.token)
     let appliedCount = 0
+    let nextSentenceStart = true
 
     for await (const processed of model.annotate(modelInputs)) {
       let maxUpdatedOrigIdx = -1
@@ -179,11 +203,16 @@ export async function* restorePunctuation(
             output[entry.origIdx] = applyAnnotationToOriginal(
               annotated,
               original,
-              entry.speakerPrefix,
+              entry,
+              nextSentenceStart,
             )
             maxUpdatedOrigIdx = entry.origIdx
           }
         }
+        nextSentenceStart =
+          annotated.punctuation === '.' ||
+          annotated.punctuation === '?' ||
+          Boolean(entry.token.followedByStage)
       }
       appliedCount = processed.length
 

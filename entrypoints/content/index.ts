@@ -17,6 +17,8 @@ import {
   getCuesToTranslate,
   shouldTriggerTranslation,
 } from '@/lib/subtitles/cues-utils'
+import { EN_PUNCT_MODEL_VERSION } from '@/lib/subtitles/PunctuationRestorationModel'
+import { extractSubtitleReportContext } from '@/lib/subtitles/errorReport'
 import { restorePunctuation } from '@/lib/subtitles/restorePunctuationInSubtitles'
 import { mergeRestorationUpdate } from '@/lib/subtitles/restorationMerge'
 import { skipWhileRunning } from '@/lib/async-utils'
@@ -190,6 +192,10 @@ export default defineContentScript({
     setupSubtitleInterception()
     setupPageDataUpdatedListener()
     setupTranslationRecoveryListeners()
+    eventMessager.onMessage('getSubtitleReportContext', () => {
+      const currentTime = getActivePlaybackTime(store.subtitle?.videoId)
+      return extractSubtitleReportContext(store.subtitle, currentTime)
+    })
     // Inject UI container script and mount overlay (hidden until CC is enabled)
     let cleanupPlayer: (() => void) | null = null
     observeElement({
@@ -416,12 +422,12 @@ async function processTimedtextResponse(params: {
     `[BilingualTube] Subtitle track: lang=${rawLang} (normalized=${lang}) kind=${kind} tlang=- mode=${mode}`,
   )
 
-  if (mode === 'sherpa-en') {
+  if (mode === 'en-punct') {
     try {
       console.log(
         `[BilingualTube] Auto-generated subtitles detected, using ${mode}`,
       )
-      // sherpa-en maps predictions 1:1 to input tokens; expand newer
+      // en-punct maps predictions 1:1 to input tokens; expand newer
       // block-level ASR segs into word-level tokens so indices stay aligned.
       data = splitBlockTokensToWords(data)
       // Show raw cues immediately while the model loads (hardMaxLength
@@ -432,6 +438,9 @@ async function processTimedtextResponse(params: {
         lang,
         text: resp,
         cues: sentencesInSubtitles(data, lang),
+        tokens: data,
+        mode,
+        modelVersion: EN_PUNCT_MODEL_VERSION,
       })
       const initialTime = getActivePlaybackTime(videoId)
       store.setCurrentTime(initialTime)
@@ -462,12 +471,19 @@ async function processTimedtextResponse(params: {
           store.subtitle?.cues || [],
           lang,
         )
+        const combinedTokens =
+          processed.length < data.length
+            ? processed.concat(data.slice(processed.length))
+            : processed
 
         store.setSubtitle({
           videoId,
           lang,
           text: resp,
           cues: mergedCues,
+          tokens: combinedTokens,
+          mode,
+          modelVersion: EN_PUNCT_MODEL_VERSION,
         })
 
         // Cheap when nothing changed: only visible untranslated cues are
@@ -490,12 +506,14 @@ async function processTimedtextResponse(params: {
       timedtextCoordinator.markFailed(requestSeq)
       console.error('[BilingualTube] Punctuation restoration failed:', error)
       // Use original data on failure
-      data = sentencesInSubtitles(data, lang)
+      const fallbackCues = sentencesInSubtitles(data, lang)
       store.setSubtitle({
         videoId,
         lang,
         text: resp,
-        cues: data,
+        cues: fallbackCues,
+        tokens: data,
+        mode,
       })
       const playbackTime = getActivePlaybackTime(videoId)
       store.setCurrentTime(playbackTime)
@@ -506,12 +524,15 @@ async function processTimedtextResponse(params: {
     // ASR, or a YouTube auto-translated track. Group into sentences; never
     // run the source-language punctuation models.
     console.log('[BilingualTube] Clean subtitles, grouping into sentences.')
+    const rawTokens = data
     data = sentencesInSubtitles(data, lang)
     store.setSubtitle({
       videoId,
       lang,
       text: resp,
       cues: data,
+      tokens: rawTokens,
+      mode,
     })
     timedtextCoordinator.markReady(requestSeq)
     const playbackTime = getActivePlaybackTime(videoId)
@@ -524,6 +545,8 @@ async function processTimedtextResponse(params: {
       lang,
       text: resp,
       cues: data,
+      tokens: data,
+      mode,
     })
     timedtextCoordinator.markReady(requestSeq)
     const playbackTime = getActivePlaybackTime(videoId)

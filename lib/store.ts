@@ -5,11 +5,17 @@ export interface TranslationToken extends TimedToken {
   translated?: string
 }
 
-type SubtitleEntry = {
+export type SubtitleEntry = {
   videoId: string
   lang: string
   text: GetTimedtextResp
   cues: TranslationToken[]
+  /** Latest word-level tokens (with predicted labels & timestamps) for error reporting. */
+  tokens?: TimedToken[]
+  /** Track processing mode (`en-punct` | `sentences` | `raw`). */
+  mode?: string
+  /** Model version tag when processed by `en-punct`. */
+  modelVersion?: string
 }
 
 type Listener = (currentTime: number) => void

@@ -56,8 +56,8 @@ export default defineConfig({
         {
           resources: [
             '/onnxruntime-web/ort-wasm-simd-threaded.wasm',
-            '/sherpa-onnx-online-punct-en-2024-08-06/bpe.vocab',
-            '/sherpa-onnx-online-punct-en-2024-08-06/model.int8.onnx',
+            '/en-punct/vocab.txt',
+            '/en-punct/model.int8.onnx',
           ],
           matches: ['https://www.youtube.com/*'],
         },

@@ -1,14 +1,19 @@
 import type { TranslationToken } from '../store'
 import type { TimedToken } from './PunctuationRestorationModel'
-import { sentencesInSubtitles } from './subtitle-utils'
+import { segmentRestoredTrack } from './dpSegmenter'
 
 /**
  * Build the display cues for one punctuation-restoration stream update.
  *
  * The stream yields a prefix of the full track, so the raw tail is appended
- * before sentence grouping — otherwise every cue past the restoration
+ * before cue segmentation — otherwise every cue past the restoration
  * frontier would disappear from view (visible when starting playback
  * mid-video).
+ *
+ * Restored English spans carrying calibrated `punctProbs` are segmented with
+ * the decoupled 1D DP decoder (`segmentRestoredTrack`), while untouched
+ * already-punctuated regions and non-English tracks preserve standard sentence
+ * grouping.
  *
  * Existing translations are preserved by cue start time, not array index:
  * restoration changes how the prefix groups into cues, which would shift the
@@ -24,7 +29,7 @@ export function mergeRestorationUpdate(
     processed.length < fullTrack.length
       ? processed.concat(fullTrack.slice(processed.length))
       : processed
-  const cues: TranslationToken[] = sentencesInSubtitles(combined, lang)
+  const cues: TranslationToken[] = segmentRestoredTrack(combined, lang)
 
   const existingByStart = new Map(existingCues.map((c) => [c.start, c]))
   return cues.map((cue) => {

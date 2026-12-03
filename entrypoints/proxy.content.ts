@@ -19,13 +19,35 @@ export default defineContentScript({
       wasmUrl: browser.runtime.getURL(
         '/onnxruntime-web/ort-wasm-simd-threaded.wasm',
       ),
-      sherpaModelPath: browser.runtime.getURL(
-        '/sherpa-onnx-online-punct-en-2024-08-06/model.int8.onnx',
-      ),
-      sherpaVocabPath: browser.runtime.getURL(
-        '/sherpa-onnx-online-punct-en-2024-08-06/bpe.vocab',
-      ),
+      enPunctModelPath: browser.runtime.getURL('/en-punct/model.int8.onnx'),
+      enPunctVocabPath: browser.runtime.getURL('/en-punct/vocab.txt'),
     }))
+    // Bridge active-tab requests from the extension popup to MAIN-world store
+    // without requiring extra manifest permissions. Uses sendResponse + return true
+    // for Chrome MV3 compatibility without webextension-polyfill.
+    browser.runtime.onMessage.addListener(
+      (message: unknown, _sender, sendResponse) => {
+        if (
+          typeof message === 'object' &&
+          message !== null &&
+          (message as { type?: string }).type ===
+            'bilingualtube:getSubtitleReportContext'
+        ) {
+          void (async () => {
+            try {
+              const ctx = await eventMessager.sendMessage(
+                'getSubtitleReportContext',
+              )
+              sendResponse(ctx ?? null)
+            } catch {
+              sendResponse(null)
+            }
+          })()
+          return true
+        }
+        return undefined
+      },
+    )
     // Notify the MAIN-world content script that isolated-world message handlers
     // are mounted (handles cases where MAIN executes before ISOLATED at document_start).
     window.dispatchEvent(new CustomEvent('bilingual-tube-proxy-ready'))
