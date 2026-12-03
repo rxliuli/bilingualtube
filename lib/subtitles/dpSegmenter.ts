@@ -13,6 +13,7 @@ import {
   type PunctProbs,
   type TimedToken,
 } from './PunctuationRestorationModel'
+import { isJaSkippedPunctToken, segmentJapaneseWithDP } from './dpSegmenterJa'
 import { isStageTagToken, sentencesInSubtitles } from './subtitle-utils'
 
 const NO_SPLIT_END_WORDS = new Set([
@@ -401,7 +402,7 @@ export function segmentRestoredTrack(
   lang: string,
   cfg: DPDecoderConfig = DEFAULT_DP_CONFIG,
 ): TimedToken[] {
-  if (lang !== 'en') {
+  if (lang !== 'en' && lang !== 'ja') {
     return sentencesInSubtitles(tokens, lang)
   }
 
@@ -411,22 +412,57 @@ export function segmentRestoredTrack(
   }
 
   // Partition into contiguous runs of model-restored tokens vs untouched tokens.
-  // Stage tags stay attached to the active run so `[Music]` inside a restored
-  // track splits cleanly within DP without breaking runs unnecessarily.
+  // Stage tags stay attached to the active run so `[Music]` / `[音楽]` inside
+  // a restored track splits cleanly within DP without breaking runs unnecessarily.
+  // For Japanese, standalone pure-punctuation segs (e.g. `…`, `・`, `。`) skipped
+  // by `buildJaModelInputs` are also bridged so they don't shatter a restored DP
+  // run mid-sentence.
+  const isBridgeable = (tok: TimedToken): boolean =>
+    isStageTagToken(tok.text) ||
+    (lang === 'ja' && isJaSkippedPunctToken(tok.text))
+
+  const isJaLeadingPurePunctBeforeRestored = (idx: number): boolean => {
+    if (lang !== 'ja') return false
+    const tok = tokens[idx]
+    if (
+      !tok ||
+      tok.punctProbs !== undefined ||
+      !isJaSkippedPunctToken(tok.text)
+    ) {
+      return false
+    }
+    let look = idx + 1
+    while (
+      look < tokens.length &&
+      tokens[look]!.punctProbs === undefined &&
+      isJaSkippedPunctToken(tokens[look]!.text)
+    ) {
+      look++
+    }
+    return look < tokens.length && tokens[look]!.punctProbs !== undefined
+  }
+
   const cues: TimedToken[] = []
   let i = 0
   while (i < tokens.length) {
-    const startIsRestored = tokens[i]!.punctProbs !== undefined
+    const startIsRestored =
+      tokens[i]!.punctProbs !== undefined ||
+      isJaLeadingPurePunctBeforeRestored(i)
     if (startIsRestored) {
       const runStart = i
       while (
         i < tokens.length &&
-        (tokens[i]!.punctProbs !== undefined || isStageTagToken(tokens[i]!.text))
+        (tokens[i]!.punctProbs !== undefined || isBridgeable(tokens[i]!))
       ) {
-        // Stop before a trailing stage tag if the next non-stage token is untouched
-        if (isStageTagToken(tokens[i]!.text)) {
+        // Stop before trailing stage tags / skipped pure-punct tokens if the
+        // next non-bridgeable token is untouched (e.g. past streaming frontier).
+        if (tokens[i]!.punctProbs === undefined && isBridgeable(tokens[i]!)) {
           let look = i + 1
-          while (look < tokens.length && isStageTagToken(tokens[look]!.text)) {
+          while (
+            look < tokens.length &&
+            tokens[look]!.punctProbs === undefined &&
+            isBridgeable(tokens[look]!)
+          ) {
             look++
           }
           if (look < tokens.length && tokens[look]!.punctProbs === undefined) {
@@ -435,10 +471,19 @@ export function segmentRestoredTrack(
         }
         i++
       }
-      cues.push(...segmentEnglishWithDP(tokens.slice(runStart, i), cfg))
+      const run = tokens.slice(runStart, i)
+      cues.push(
+        ...(lang === 'ja'
+          ? segmentJapaneseWithDP(run)
+          : segmentEnglishWithDP(run, cfg)),
+      )
     } else {
       const runStart = i
-      while (i < tokens.length && tokens[i]!.punctProbs === undefined) {
+      while (
+        i < tokens.length &&
+        tokens[i]!.punctProbs === undefined &&
+        !isJaLeadingPurePunctBeforeRestored(i)
+      ) {
         i++
       }
       cues.push(...sentencesInSubtitles(tokens.slice(runStart, i), lang))

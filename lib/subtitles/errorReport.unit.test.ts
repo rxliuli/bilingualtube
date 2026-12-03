@@ -263,6 +263,35 @@ describe('subtitle error reporting', () => {
     expect(merged.report.correctedLabels).toEqual([0, 0, 0, 0, 0, 2])
   })
 
+  it('supports ja-punct-v1 modelVersion fallback and Japanese ideographic comma (、) labels', () => {
+    const jaSub: SubtitleEntry = {
+      videoId: 'Meohr67yfNk',
+      lang: 'ja',
+      mode: 'ja-punct',
+      text: { events: [] },
+      cues: [
+        { start: 159.7, end: 161.6, text: 'そう、 明日もやるの？' },
+        { start: 161.6, end: 164.5, text: '＞＞ え、 やりたい。' },
+      ],
+      tokens: [
+        { start: 159.7, end: 160.1, text: 'そう、', rawText: 'そう', predictedLabel: 1 },
+        { start: 160.1, end: 161.6, text: '明日もやるの？', rawText: '明日もやるの', predictedLabel: 3 },
+        { start: 161.6, end: 162.1, text: '＞＞ え、', rawText: '＞＞ え', predictedLabel: 1 },
+        { start: 162.1, end: 164.5, text: 'やりたい。', rawText: 'やりたい', predictedLabel: 2 },
+      ],
+    }
+    const ctx = extractSubtitleReportContext(jaSub, 160.5, 1)!
+    expect(ctx.modelVersion).toBe('ja-punct-v1')
+    expect(ctx.predictedLabels).toEqual([1, 3, 1, 2])
+
+    // Changing `そう、` -> `そう。` and `やりたい。` -> `やりたい？` maps to PERIOD(2) and QUESTION(3)
+    const edited = 'そう。 明日もやるの？\n＞＞ え、 やりたい？'
+    const res = buildSubtitleErrorReport(ctx, edited)
+    expect(res.aligned).toBe(true)
+    expect(res.changedCount).toBe(2)
+    expect(res.report.correctedLabels).toEqual([2, 3, 1, 3])
+  })
+
   it('formats timestamps cleanly', () => {
     expect(formatTimestamp(65)).toBe('01:05')
     expect(formatTimestamp(3661)).toBe('1:01:01')

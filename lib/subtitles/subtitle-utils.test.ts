@@ -1458,12 +1458,49 @@ describe('subtitle-utils', () => {
         mode: 'sentences',
       })
     })
-    it('routes Japanese ASR directly to sentence grouping without a WASM model', () => {
-      const data = [{ start: 0, end: 1, text: 'こんにちは' }]
-      expect(resolveSubtitleTrack({ rawLang: 'ja-JP', tlang: null, kind: 'asr', data })).toEqual({
+    it('routes bare Japanese ASR to ja-punct and already-punctuated Japanese ASR to sentences', async () => {
+      const bare = [{ start: 0, end: 1, text: 'こんにちは' }]
+      expect(
+        resolveSubtitleTrack({ rawLang: 'ja-JP', tlang: null, kind: 'asr', data: bare }),
+      ).toEqual({
+        lang: 'ja',
+        mode: 'ja-punct',
+      })
+
+      const punct = [{ start: 0, end: 1, text: 'こんにちは。' }]
+      expect(
+        resolveSubtitleTrack({ rawLang: 'ja-JP', tlang: null, kind: 'asr', data: punct }),
+      ).toEqual({
         lang: 'ja',
         mode: 'sentences',
       })
+
+      // Real punctuated Japanese fixtures stay on the zero-WASM sentences fast path
+      const koroneData = convertYoutubeToStandardFormat(
+        (await import('./assets/timedtext-japanese.json'))
+          .default as GetTimedtextResp,
+      )
+      expect(
+        resolveSubtitleTrack({ rawLang: 'ja', tlang: null, kind: 'asr', data: koroneData }),
+      ).toEqual({ lang: 'ja', mode: 'sentences' })
+
+      const mequeData = convertYoutubeToStandardFormat(
+        (await import('./assets/timedtext-MeQue7FK_Nk.json'))
+          .default as GetTimedtextResp,
+      )
+      expect(
+        resolveSubtitleTrack({ rawLang: 'ja', tlang: null, kind: 'asr', data: mequeData }),
+      ).toEqual({ lang: 'ja', mode: 'sentences' })
+
+      // Auto-translated Japanese (tlang=ja) never invokes WASM
+      expect(
+        resolveSubtitleTrack({ rawLang: 'en', tlang: 'ja', kind: 'asr', data: bare }),
+      ).toEqual({ lang: 'ja', mode: 'sentences' })
+
+      // Manual Japanese captions stay raw
+      expect(
+        resolveSubtitleTrack({ rawLang: 'ja', tlang: null, kind: null, data: bare }),
+      ).toEqual({ lang: 'ja', mode: 'raw' })
     })
     it('treats manual (non-asr) captions as raw line-level cues', () => {
       const data = [{ start: 0, end: 1, text: 'A full caption line.' }]

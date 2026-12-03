@@ -58,6 +58,8 @@ export default defineConfig({
             '/onnxruntime-web/ort-wasm-simd-threaded.wasm',
             '/en-punct/vocab.txt',
             '/en-punct/model.int8.onnx',
+            '/ja-punct/vocab.tsv',
+            '/ja-punct/model.int8.onnx',
           ],
           matches: ['https://www.youtube.com/*'],
         },

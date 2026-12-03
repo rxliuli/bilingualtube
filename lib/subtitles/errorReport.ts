@@ -1,6 +1,7 @@
 import type { SubtitleEntry } from '../store'
 import {
   EN_PUNCT_MODEL_VERSION,
+  JA_PUNCT_MODEL_VERSION,
   isCensorToken,
   type PunctLabelId,
   type TimedToken,
@@ -47,12 +48,12 @@ export interface SubtitleErrorReport {
   note?: string
 }
 
-const SPEAKER_PREFIX_RE = /^(>>\s*)/
+const SPEAKER_PREFIX_RE = /^((?:>>|＞＞)\s*)/
 // Match bracketed stage tags or censor placeholders together with any trailing
 // punctuation (`[clears throat],`, `[ __ ]?`) as a single unit, or any
 // non-whitespace word token.
-const TOKEN_SCAN_RE = /\[[^\]]+\][.,!?;:]*|\S+/gu
-const TRAILING_PUNCT_RE = /[.,!?;:。，！？；：]+$/u
+const TOKEN_SCAN_RE = /\[[^\]]+\][.,!?;:。、，！？；：]*|\S+/gu
+const TRAILING_PUNCT_RE = /[.,!?;:。、，！？；：]+$/u
 
 function isStageTagRaw(raw: string): boolean {
   const withoutTrail = raw.trim().replace(TRAILING_PUNCT_RE, '')
@@ -61,7 +62,7 @@ function isStageTagRaw(raw: string): boolean {
 
 function inferLabelFromText(text: string): PunctLabelId {
   const trimmed = text.trim()
-  const m = /([.,!?;:。，！？；：]+)$/u.exec(trimmed)
+  const m = /([.,!?;:。、，！？；：]+)$/u.exec(trimmed)
   if (!m) return 0
   const trail = m[1]!
   if (trail.includes('?') || trail.includes('？')) return 3
@@ -77,6 +78,7 @@ function inferLabelFromText(text: string): PunctLabelId {
     trail.includes(',') ||
     trail.includes(';') ||
     trail.includes(':') ||
+    trail.includes('、') ||
     trail.includes('，') ||
     trail.includes('；') ||
     trail.includes('：')
@@ -121,7 +123,7 @@ function scanLineWords(line: string): ScannedWord[] {
   const matches = line.match(TOKEN_SCAN_RE) ?? []
   const words: ScannedWord[] = []
   for (const raw of matches) {
-    if (raw === '>>' || isStageTagRaw(raw)) continue
+    if (raw === '>>' || raw === '＞＞' || isStageTagRaw(raw)) continue
     const key = normalizeTokenKey(raw)
     if (!key) continue
     const cleaned = cleanRawTokenText(raw)
@@ -364,7 +366,11 @@ export function extractSubtitleReportContext(
   const mode = subtitle.mode ?? 'unknown'
   const modelVersion =
     subtitle.modelVersion ??
-    (mode === 'en-punct' ? EN_PUNCT_MODEL_VERSION : mode)
+    (mode === 'en-punct'
+      ? EN_PUNCT_MODEL_VERSION
+      : mode === 'ja-punct'
+        ? JA_PUNCT_MODEL_VERSION
+        : mode)
 
   return {
     videoId: subtitle.videoId,

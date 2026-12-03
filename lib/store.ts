@@ -12,9 +12,9 @@ export type SubtitleEntry = {
   cues: TranslationToken[]
   /** Latest word-level tokens (with predicted labels & timestamps) for error reporting. */
   tokens?: TimedToken[]
-  /** Track processing mode (`en-punct` | `sentences` | `raw`). */
+  /** Track processing mode (`en-punct` | `ja-punct` | `sentences` | `raw`). */
   mode?: string
-  /** Model version tag when processed by `en-punct`. */
+  /** Model version tag when processed by `en-punct` or `ja-punct`. */
   modelVersion?: string
 }
 

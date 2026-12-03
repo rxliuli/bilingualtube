@@ -10,6 +10,8 @@ export const eventMessager = defineCustomEventMessaging<{
     wasmUrl: string
     enPunctModelPath: string
     enPunctVocabPath: string
+    jaPunctModelPath: string
+    jaPunctVocabPath: string
   }
   getSubtitleReportContext(): SubtitleReportContext | null
 }>({

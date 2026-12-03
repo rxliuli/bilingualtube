@@ -17,7 +17,10 @@ import {
   getCuesToTranslate,
   shouldTriggerTranslation,
 } from '@/lib/subtitles/cues-utils'
-import { EN_PUNCT_MODEL_VERSION } from '@/lib/subtitles/PunctuationRestorationModel'
+import {
+  EN_PUNCT_MODEL_VERSION,
+  JA_PUNCT_MODEL_VERSION,
+} from '@/lib/subtitles/PunctuationRestorationModel'
 import { extractSubtitleReportContext } from '@/lib/subtitles/errorReport'
 import { restorePunctuation } from '@/lib/subtitles/restorePunctuationInSubtitles'
 import { mergeRestorationUpdate } from '@/lib/subtitles/restorationMerge'
@@ -422,14 +425,19 @@ async function processTimedtextResponse(params: {
     `[BilingualTube] Subtitle track: lang=${rawLang} (normalized=${lang}) kind=${kind} tlang=- mode=${mode}`,
   )
 
-  if (mode === 'en-punct') {
+  if (mode === 'en-punct' || mode === 'ja-punct') {
+    const modelVersion =
+      mode === 'ja-punct' ? JA_PUNCT_MODEL_VERSION : EN_PUNCT_MODEL_VERSION
     try {
       console.log(
         `[BilingualTube] Auto-generated subtitles detected, using ${mode}`,
       )
-      // en-punct maps predictions 1:1 to input tokens; expand newer
-      // block-level ASR segs into word-level tokens so indices stay aligned.
-      data = splitBlockTokensToWords(data)
+      // en-punct maps predictions 1:1 to whitespace-delimited English words;
+      // expand newer block-level EN ASR segs into word-level tokens so indices
+      // stay aligned. Do NOT split JA tokens on whitespace.
+      if (mode === 'en-punct') {
+        data = splitBlockTokensToWords(data)
+      }
       // Show raw cues immediately while the model loads (hardMaxLength
       // caps unpunctuated runs); the stream below progressively replaces
       // them with punctuation-restored text.
@@ -440,7 +448,7 @@ async function processTimedtextResponse(params: {
         cues: sentencesInSubtitles(data, lang),
         tokens: data,
         mode,
-        modelVersion: EN_PUNCT_MODEL_VERSION,
+        modelVersion,
       })
       const initialTime = getActivePlaybackTime(videoId)
       store.setCurrentTime(initialTime)
@@ -457,7 +465,7 @@ async function processTimedtextResponse(params: {
         return
       }
       // Use streaming, update subtitles after each window is processed
-      for await (const processed of restorePunctuation(data, options)) {
+      for await (const processed of restorePunctuation(data, options, lang)) {
         if (
           signal.aborted ||
           !isTimedtextForActiveVideo(videoId, getActiveVideoContext())
@@ -483,7 +491,7 @@ async function processTimedtextResponse(params: {
           cues: mergedCues,
           tokens: combinedTokens,
           mode,
-          modelVersion: EN_PUNCT_MODEL_VERSION,
+          modelVersion,
         })
 
         // Cheap when nothing changed: only visible untranslated cues are

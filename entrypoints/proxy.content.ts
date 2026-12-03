@@ -21,6 +21,8 @@ export default defineContentScript({
       ),
       enPunctModelPath: browser.runtime.getURL('/en-punct/model.int8.onnx'),
       enPunctVocabPath: browser.runtime.getURL('/en-punct/vocab.txt'),
+      jaPunctModelPath: browser.runtime.getURL('/ja-punct/model.int8.onnx'),
+      jaPunctVocabPath: browser.runtime.getURL('/ja-punct/vocab.tsv'),
     }))
     // Bridge active-tab requests from the extension popup to MAIN-world store
     // without requiring extra manifest permissions. Uses sendResponse + return true

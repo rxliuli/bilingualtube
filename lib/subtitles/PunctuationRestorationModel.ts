@@ -2,6 +2,7 @@ import * as ort from 'onnxruntime-web/wasm'
 import { CENSOR_PIECE, WordPieceTokenizer } from './wordPieceTokenizer'
 
 export const EN_PUNCT_MODEL_VERSION = 'en-punct-v1'
+export const JA_PUNCT_MODEL_VERSION = 'ja-punct-v1'
 
 export type PunctLabelId = 0 | 1 | 2 | 3
 export type PunctProbs = [number, number, number, number]

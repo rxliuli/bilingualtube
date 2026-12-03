@@ -309,11 +309,12 @@ export function hasMissingPunctuation(
 /**
  * How a subtitle track should be processed before display.
  * - `en-punct`: run English decoupled-fusion punctuation + 1D DP model on bare runs
+ * - `ja-punct`: run Japanese decoupled-fusion punctuation + 1D DP model on bare ASR
  * - `sentences`: split block-level segs and group into sentences using built-in
  *   punctuation, speech pauses, and length bounds (no WASM model)
  * - `raw`: already line-level cues (manual captions), use as-is
  */
-export type SubtitleTrackMode = 'en-punct' | 'sentences' | 'raw'
+export type SubtitleTrackMode = 'en-punct' | 'ja-punct' | 'sentences' | 'raw'
 
 export interface ResolvedSubtitleTrack {
   /** Effective BCP-47 language of the bytes we received. */
@@ -357,7 +358,12 @@ export function resolveSubtitleTrack(params: {
         ? { lang: 'en', mode: 'en-punct' }
         : { lang: 'en', mode: 'sentences' }
     }
-    // Non-English ASR (including Japanese, Chinese, Korean): segment directly
+    if (effectiveLang === 'ja') {
+      return hasMissingPunctuation(data, 'ja')
+        ? { lang: 'ja', mode: 'ja-punct' }
+        : { lang: 'ja', mode: 'sentences' }
+    }
+    // Other non-English ASR (Chinese, Korean, European, etc.): segment directly
     // via built-in punctuation, block-level splitting, speech pauses, and
     // length rules without a client-side WASM model.
     return { lang: effectiveLang, mode: 'sentences' }
