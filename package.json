@@ -41,7 +41,7 @@
     "type-fest": "^6.0.0"
   },
   "devDependencies": {
-    "@extport/wxt": "^0.0.15",
+    "@extport/wxt": "^0.0.18",
     "@types/node": "^26.6.6",
     "@types/query-selector-shadow-dom": "^1.0.4",
     "@types/react": "^19.3.0",
