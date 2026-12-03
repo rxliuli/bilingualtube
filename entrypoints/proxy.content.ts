@@ -25,10 +25,6 @@ export default defineContentScript({
       sherpaVocabPath: browser.runtime.getURL(
         '/sherpa-onnx-online-punct-en-2024-08-06/bpe.vocab',
       ),
-      cjkPunctModelPath: browser.runtime.getURL(
-        '/cjk-punct-ja/model.int8.onnx',
-      ),
-      cjkPunctVocabPath: browser.runtime.getURL('/cjk-punct-ja/vocab.json'),
     }))
     // Notify the MAIN-world content script that isolated-world message handlers
     // are mounted (handles cases where MAIN executes before ISOLATED at document_start).

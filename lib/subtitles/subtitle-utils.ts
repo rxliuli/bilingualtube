@@ -294,15 +294,12 @@ export function hasMissingPunctuation(
 
 /**
  * How a subtitle track should be processed before display.
- * - `sherpa-en` / `cjk-punct-ja`: run the matching punctuation-restoration model
- * - `sentences`: word-level segments, group into sentences (no model)
+ * - `sherpa-en`: run English punctuation-restoration model on bare runs
+ * - `sentences`: split block-level segs and group into sentences using built-in
+ *   punctuation, speech pauses, and length bounds (no WASM model)
  * - `raw`: already line-level cues (manual captions), use as-is
  */
-export type SubtitleTrackMode =
-  | 'sherpa-en'
-  | 'cjk-punct-ja'
-  | 'sentences'
-  | 'raw'
+export type SubtitleTrackMode = 'sherpa-en' | 'sentences' | 'raw'
 
 export interface ResolvedSubtitleTrack {
   /** Effective BCP-47 language of the bytes we received. */
@@ -346,12 +343,9 @@ export function resolveSubtitleTrack(params: {
         ? { lang: 'en', mode: 'sherpa-en' }
         : { lang: 'en', mode: 'sentences' }
     }
-    // YouTube ASR for Japanese is only ~50% punctuated; the model is a no-op on
-    // already-punctuated cues, so always route Japanese ASR through it.
-    if (effectiveLang === 'ja') {
-      return { lang: 'ja', mode: 'cjk-punct-ja' }
-    }
-    // Better auto-generated subtitles: already punctuated, just group.
+    // Non-English ASR (including Japanese, Chinese, Korean): segment directly
+    // via built-in punctuation, block-level splitting, speech pauses, and
+    // length rules without a client-side WASM model.
     return { lang: effectiveLang, mode: 'sentences' }
   }
 
@@ -371,10 +365,13 @@ interface SentenceSplitRule {
   commaRegex: RegExp
   specialTags: string[]
   /**
-   * Minimum estimated trailing silence (seconds) after a single-word token to
-   * treat it as a clause/sentence boundary when a comma-less buffer exceeds
-   * `maxLength`. Only set for space-delimited word-level tracks; CJK already
-   * uses a tight `hardMaxLength` (60) over multi-character tokens.
+   * Minimum character count required on both sides of a comma split so leading
+   * spoken fillers (`え、`, `ま、`) are not stranded as orphan cues.
+   */
+  minCommaSplitLength?: number
+  /**
+   * Minimum estimated trailing silence (seconds) after a token to treat it as
+   * a clause/sentence boundary when a comma-less buffer exceeds `maxLength`.
    */
   pauseSplitThresholdSeconds?: number
   /**
@@ -383,6 +380,27 @@ interface SentenceSplitRule {
    * "highlights?").
    */
   minPauseSplitLength?: number
+  /**
+   * Estimated trailing silence (seconds) large enough to force a cue break
+   * even before `maxLength` is reached. Recovers real multi-second pauses that
+   * YouTube's `dDurationMs` stretches over the previous token's `end`.
+   */
+  hardPauseThresholdSeconds?: number
+  /**
+   * Minimum accumulated characters before `hardPauseThresholdSeconds` triggers.
+   */
+  minHardPauseLength?: number
+  /**
+   * Approximate spoken duration per character used when estimating trailing
+   * silence from onset-to-onset span.
+   */
+  estimatedSecondsPerChar?: number
+  /**
+   * Skip pause estimation on tokens longer than this many characters (e.g.
+   * block-level CJK segs whose span covers multiple words rather than a single
+   * morpheme + silence).
+   */
+  maxPauseTokenChars?: number
 }
 
 function getDefaultSentenceSplitRule(): SentenceSplitRule {
@@ -406,19 +424,26 @@ function getDefaultSentenceSplitRule(): SentenceSplitRule {
 
 function getCJKSentenceSplitRule(lang: string): SentenceSplitRule {
   const specialTagsMap: Record<string, string[]> = {
-    'zh-Hans': ['[音乐]'],
-    'zh-Hant': ['[音樂]'],
-    ja: ['[音楽]'],
-    ko: ['[음악]'],
+    'zh-Hans': ['[音乐]', '[掌声]', '[笑声]'],
+    'zh-Hant': ['[音樂]', '[掌聲]', '[笑聲]'],
+    ja: ['[音楽]', '[拍手]', '[笑い]', '[咳払い]'],
+    ko: ['[음악]', '[박수]', '[웃음]'],
   }
   return {
-    maxLength: 40,
-    hardMaxLength: 60,
+    maxLength: 38,
+    hardMaxLength: 55,
     separator: '',
-    sentenceStartRegex: /^(>>)/,
+    sentenceStartRegex: /^(>>|＞＞)/,
     sentenceEndRegex: /[。！？.!?]$/,
     commaRegex: /[、，,;]$/,
     specialTags: specialTagsMap[lang] || [],
+    minCommaSplitLength: 8,
+    pauseSplitThresholdSeconds: 0.35,
+    minPauseSplitLength: 10,
+    hardPauseThresholdSeconds: 1.1,
+    minHardPauseLength: 4,
+    estimatedSecondsPerChar: 0.12,
+    maxPauseTokenChars: 10,
   }
 }
 
@@ -442,27 +467,37 @@ const TIME_GAP_THRESHOLD = 2
 // `end` to the next word's `start`.
 const ESTIMATED_SECONDS_PER_LETTER = 0.05
 const HARD_MAX_FALLBACK_PAUSE_SECONDS = 0.2
+const PURE_PUNCT_TOKEN_RE = /^[。、？！.,?!;]+$/
+const UNBREAKABLE_CJK_END_RE = /[っッ「（(『【]$/
+const MAX_FILLER_COMMA_CHARS = 3
+const CJK_BLOCK_COMMA_SPLIT_THRESHOLD = 38
 
 // Common abbreviations whose trailing period does not terminate a sentence.
 const ABBREVIATION_END_RE = /\b(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|vs|etc|e\.g|i\.e)\.$/i
 
 /**
- * Estimate the trailing silence after a single-word ASR token by subtracting
- * its approximate spoken duration from its onset-to-onset span.
+ * Estimate the trailing silence after a single-word / morpheme ASR token by
+ * subtracting its approximate spoken duration from its onset-to-onset span.
  *
  * Returns `0` for multi-word block captions, stage tags (`[music]`), digit
- * tokens (`70%`, `2026`), and ALL-CAPS acronyms (`AI`, `USA`), whose spoken
- * duration does not scale linearly with character count.
+ * tokens (`70%`, `2026`), ALL-CAPS acronyms (`AI`, `USA`), and tokens ending
+ * in an unbreakable Japanese sokuon/opening quote (`こだわっ`, `「`).
  */
 function estimateTrailingPause(
   token: TimedToken,
   nextToken?: TimedToken,
+  secondsPerChar: number = ESTIMATED_SECONDS_PER_LETTER,
+  maxTokenChars?: number,
 ): number {
-  if (/\s|\d|^\[/.test(token.text)) {
+  if (/\s|\d|^\[/.test(token.text) || UNBREAKABLE_CJK_END_RE.test(token.text)) {
     return 0
   }
   const letters = token.text.replace(/[^\p{L}]/gu, '')
-  if (letters.length === 0) {
+  const letterCount = [...letters].length
+  if (letterCount === 0) {
+    return 0
+  }
+  if (maxTokenChars !== undefined && letterCount > maxTokenChars) {
     return 0
   }
   if (
@@ -477,7 +512,7 @@ function estimateTrailingPause(
     (nextToken ? Math.max(token.end, nextToken.start) : token.end) -
       token.start,
   )
-  return span - letters.length * ESTIMATED_SECONDS_PER_LETTER
+  return span - letterCount * secondsPerChar
 }
 
 /**
@@ -514,16 +549,51 @@ function interpolateTokenParts(
 
 /**
  * Split multi-sentence / multi-speaker block-level tokens (newer YouTube ASR
- * tracks emit whole lines per `seg` with embedded `.!?` and `>>`) at internal
- * sentence and speaker-change boundaries while leaving single-clause tokens
- * untouched.
+ * tracks emit whole lines or 100+ char paragraphs in a single `seg` with
+ * embedded sentence punctuation and `>>`) at internal boundaries while leaving
+ * single-clause tokens untouched.
+ *
+ * For CJK tracks, also expands over-length comma-only block segs (>38 chars)
+ * at internal `、`/`，` so downstream `sentencesInSubtitles` can break them at
+ * natural clause boundaries instead of rendering a 100+ char wall of text.
  */
 export function splitBlockTokensAtSentenceBoundaries(
   tokens: TimedToken[],
   lang: string,
 ): TimedToken[] {
   if (CJK_LANGS.has(lang)) {
-    return tokens
+    const out: TimedToken[] = []
+    for (const token of tokens) {
+      if (token.text.length <= 1 || isStageTagToken(token.text)) {
+        out.push(token)
+        continue
+      }
+      const sentenceParts = token.text
+        .split(/(?<=[。！？!?])(?![。！？!?])|(?<!^)(?=>>|＞＞)/)
+        .map((p) => p.trim())
+        .filter((p) => p !== '')
+      const parts: string[] = []
+      for (const part of sentenceParts) {
+        if (
+          [...part].length > CJK_BLOCK_COMMA_SPLIT_THRESHOLD &&
+          /[、，]/.test(part)
+        ) {
+          const commaParts = part
+            .split(/(?<=[、，])(?![、，])/)
+            .map((p) => p.trim())
+            .filter((p) => p !== '')
+          parts.push(...commaParts)
+        } else {
+          parts.push(part)
+        }
+      }
+      if (parts.length <= 1) {
+        out.push(token)
+        continue
+      }
+      out.push(...interpolateTokenParts(token, parts))
+    }
+    return out
   }
   const out: TimedToken[] = []
   for (const token of tokens) {
@@ -637,11 +707,43 @@ export function sentencesInSubtitles(
     return remaining >= minChars
   }
 
+  function findBestCommaIndex(nextTokenIdx: number): number {
+    if (lastCommaIndex < 0) return -1
+    const minSideChars = rule.minCommaSplitLength ?? 0
+    if (minSideChars <= 0) return lastCommaIndex
+
+    let bestIdx = -1
+    let prefixLen = 0
+    let charsSinceBest = 0
+    for (let j = 0; j < current.length; j++) {
+      const tok = current[j]
+      if (!tok) continue
+      prefixLen += tok.text.length + (j > 0 ? rule.separator.length : 0)
+      if (bestIdx >= 0) {
+        charsSinceBest += tok.text.replace(/[。、？！.,?!;\s]/g, '').length
+      }
+      if (!rule.commaRegex.test(tok.text)) continue
+      if (prefixLen < minSideChars) continue
+      if (!hasEnoughTrailingChars(j, nextTokenIdx, minSideChars)) continue
+      // Don't leave a short spoken filler (`え、` / `ま、` / `いや、`) dangling
+      // at the end of the previous cue when a valid clause comma sits right
+      // before it — let the filler open the next cue naturally instead.
+      if (bestIdx >= 0 && charsSinceBest <= MAX_FILLER_COMMA_CHARS) {
+        continue
+      }
+      bestIdx = j
+      charsSinceBest = 0
+    }
+    return bestIdx
+  }
+
   function findBestPauseIndex(
     nextTokenIdx: number,
     threshold: number,
     minSideChars: number,
   ): number {
+    const secondsPerChar =
+      rule.estimatedSecondsPerChar ?? ESTIMATED_SECONDS_PER_LETTER
     let bestIdx = -1
     let bestPause = -Infinity
     let prefixLen = 0
@@ -654,7 +756,12 @@ export function sentencesInSubtitles(
         j + 1 < current.length
           ? current[j + 1]
           : normalizedTokens[nextTokenIdx]
-      const pause = estimateTrailingPause(tok, nextTok)
+      const pause = estimateTrailingPause(
+        tok,
+        nextTok,
+        secondsPerChar,
+        rule.maxPauseTokenChars,
+      )
       if (
         pause >= threshold - 1e-9 &&
         pause >= bestPause - 1e-9 &&
@@ -667,6 +774,21 @@ export function sentencesInSubtitles(
     return bestIdx
   }
 
+  function emitHardFallback() {
+    // Avoid splitting immediately after an unbreakable CJK tail like `こだわっ`
+    // or opening quote `「` when backing off by one token leaves a real cue.
+    const last = current.at(-1)
+    if (
+      current.length > 1 &&
+      last &&
+      UNBREAKABLE_CJK_END_RE.test(last.text)
+    ) {
+      splitAtIndex(current.length - 2)
+      return
+    }
+    emitCurrent()
+  }
+
   for (let i = 0; i < normalizedTokens.length; i++) {
     const t = normalizedTokens[i]
     if (!t) continue
@@ -675,6 +797,24 @@ export function sentencesInSubtitles(
     const prev = current[current.length - 1]
     if (prev && t.start - prev.end > TIME_GAP_THRESHOLD) {
       emitCurrent()
+    }
+
+    // Never emit a standalone pure-punctuation cue (e.g. a stray `。` after a
+    // silence split); fold it onto the preceding emitted sentence instead.
+    if (current.length === 0 && PURE_PUNCT_TOKEN_RE.test(t.text)) {
+      const prevSentence = sentences.at(-1)
+      if (prevSentence) {
+        const lastChar = prevSentence.text[prevSentence.text.length - 1] ?? ''
+        const nextText = CJK_PUNCT_RE.test(lastChar)
+          ? prevSentence.text
+          : prevSentence.text + t.text
+        sentences[sentences.length - 1] = {
+          start: prevSentence.start,
+          end: Math.max(prevSentence.end, t.end),
+          text: nextText,
+        }
+      }
+      continue
     }
 
     // [Music] and [Applause] tags become their own sentences
@@ -695,6 +835,15 @@ export function sentencesInSubtitles(
     // Split on terminal punctuation
     if (rule.sentenceEndRegex.test(t.text)) {
       current.push(t)
+      if (
+        rule.minCommaSplitLength !== undefined &&
+        getCurrentLength(current, rule.separator) > rule.maxLength
+      ) {
+        const commaIdx = findBestCommaIndex(i + 1)
+        if (commaIdx >= 0) {
+          splitAtIndex(commaIdx)
+        }
+      }
       emitCurrent()
       continue
     }
@@ -705,9 +854,31 @@ export function sentencesInSubtitles(
       lastCommaIndex = current.length - 1
     }
 
-    const currentLen = getCurrentLength(current)
-    if (currentLen > rule.maxLength && lastCommaIndex >= 0) {
-      splitAtIndex(lastCommaIndex)
+    const currentLen = getCurrentLength(current, rule.separator)
+
+    // Break on large onset-to-onset silences even before `maxLength` is
+    // reached (recovers real 1s+ pauses masked by YouTube's `dDurationMs`).
+    if (
+      rule.hardPauseThresholdSeconds !== undefined &&
+      currentLen >= (rule.minHardPauseLength ?? 0)
+    ) {
+      const nextTok = normalizedTokens[i + 1]
+      const trailingPause = estimateTrailingPause(
+        t,
+        nextTok,
+        rule.estimatedSecondsPerChar ?? ESTIMATED_SECONDS_PER_LETTER,
+        rule.maxPauseTokenChars,
+      )
+      if (trailingPause >= rule.hardPauseThresholdSeconds - 1e-9) {
+        emitCurrent()
+        continue
+      }
+    }
+
+    const commaIdx =
+      currentLen > rule.maxLength ? findBestCommaIndex(i + 1) : -1
+    if (commaIdx >= 0) {
+      splitAtIndex(commaIdx)
     } else if (
       currentLen > rule.maxLength &&
       rule.pauseSplitThresholdSeconds !== undefined
@@ -729,11 +900,11 @@ export function sentencesInSubtitles(
         if (softPauseIdx >= 0) {
           splitAtIndex(softPauseIdx)
         } else {
-          emitCurrent()
+          emitHardFallback()
         }
       }
     } else if (currentLen > rule.hardMaxLength) {
-      emitCurrent()
+      emitHardFallback()
     }
   }
   if (current.length > 0) {
@@ -754,6 +925,11 @@ function mergeTokens(tokens: TimedToken[], sep: string = ' '): TimedToken {
     text: tokens.map((t) => t.text).join(sep),
   }
 }
-function getCurrentLength(current: TimedToken[]): number {
-  return current.reduce((sum, t) => sum + t.text.length + 1, 0)
+function getCurrentLength(current: TimedToken[], separator: string): number {
+  if (current.length === 0) return 0
+  let total = separator.length * (current.length - 1)
+  for (const t of current) {
+    total += t.text.length
+  }
+  return total
 }

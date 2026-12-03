@@ -17,10 +17,7 @@ import {
   getCuesToTranslate,
   shouldTriggerTranslation,
 } from '@/lib/subtitles/cues-utils'
-import {
-  restorePunctuation,
-  restorePunctuationJa,
-} from '@/lib/subtitles/restorePunctuationInSubtitles'
+import { restorePunctuation } from '@/lib/subtitles/restorePunctuationInSubtitles'
 import { mergeRestorationUpdate } from '@/lib/subtitles/restorationMerge'
 import { skipWhileRunning } from '@/lib/async-utils'
 import { createTranslationGate } from '@/lib/translate/backoff'
@@ -419,16 +416,14 @@ async function processTimedtextResponse(params: {
     `[BilingualTube] Subtitle track: lang=${rawLang} (normalized=${lang}) kind=${kind} tlang=- mode=${mode}`,
   )
 
-  if (mode === 'sherpa-en' || mode === 'cjk-punct-ja') {
+  if (mode === 'sherpa-en') {
     try {
       console.log(
         `[BilingualTube] Auto-generated subtitles detected, using ${mode}`,
       )
       // sherpa-en maps predictions 1:1 to input tokens; expand newer
       // block-level ASR segs into word-level tokens so indices stay aligned.
-      if (mode === 'sherpa-en') {
-        data = splitBlockTokensToWords(data)
-      }
+      data = splitBlockTokensToWords(data)
       // Show raw cues immediately while the model loads (hardMaxLength
       // caps unpunctuated runs); the stream below progressively replaces
       // them with punctuation-restored text.
@@ -453,11 +448,7 @@ async function processTimedtextResponse(params: {
         return
       }
       // Use streaming, update subtitles after each window is processed
-      const stream =
-        mode === 'sherpa-en'
-          ? restorePunctuation(data, options)
-          : restorePunctuationJa(data, options)
-      for await (const processed of stream) {
+      for await (const processed of restorePunctuation(data, options)) {
         if (
           signal.aborted ||
           !isTimedtextForActiveVideo(videoId, getActiveVideoContext())

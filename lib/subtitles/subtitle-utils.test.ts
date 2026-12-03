@@ -982,8 +982,163 @@ describe('subtitle-utils', () => {
         .contain('[音楽]')
         .contain('どう?')
         .contain('これぐらいで?')
-        .contain('腕ちょっと弱いかいいんじゃない?')
+        // Separated by a 4.08s real silence (1283.40s -> 1287.48s) that was
+        // previously masked by event dDurationMs stretching `end`.
+        .contain('腕ちょっと弱いか')
+        .contain('いいんじゃない?')
         .contain('え、なんか割れながらなんです。')
+    })
+
+    // Regression: newer YouTube Japanese ASR (`exp=xpe`, reproduced on Pekora
+    // 1rT5s72GzvM & Koyori QK8HJTKKuW8) emits 100-163 char single-seg blocks
+    // containing multiple punctuated sentences or long comma-separated clauses.
+    it('should split CJK block-level segs at internal sentence and comma boundaries', () => {
+      const pekoraBlock: TimedToken[] = [
+        {
+          start: 6575.6,
+          end: 6578.6,
+          text: 'え、これタヤをつけたいってこと?あ、でも、え、でもさ、頭、あ、でもここ頭にすればいいのか。ああ。え、でも、え、でもじゃない?え、そっか。ここなのか。うまい人は。うわあ。ペコアの頭にはさ、なんかこれが頭',
+        },
+      ]
+      const pekoraCues = sentencesInSubtitles(pekoraBlock, 'ja')
+      expect(pekoraCues.length).toBeGreaterThanOrEqual(7)
+      expect(pekoraCues[0]!.text).toBe('え、これタヤをつけたいってこと?')
+      expect(pekoraCues.every((c) => [...c.text].length <= 45)).toBe(true)
+      expect(pekoraCues[0]!.start).toBe(6575.6)
+      expect(pekoraCues.at(-1)!.end).toBe(6578.6)
+
+      const koyoriBlock: TimedToken[] = [
+        {
+          start: 3973.4,
+          end: 3976.4,
+          text: 'なんか今まであんまり気にせずいろんな人のアルバム聞いてたけど、ああ、このトラック順ってすごく考えられ、寝られているものなんだっていうのをね、なんか自分で作ってみるっていうのあるよね。だ、なんかその今ま',
+        },
+      ]
+      const koyoriCues = sentencesInSubtitles(koyoriBlock, 'ja')
+      expect(koyoriCues.length).toBeGreaterThanOrEqual(3)
+      expect(koyoriCues.every((c) => [...c.text].length <= 55)).toBe(true)
+      for (let i = 1; i < koyoriCues.length; i++) {
+        expect(koyoriCues[i]!.start).toBeGreaterThanOrEqual(
+          koyoriCues[i - 1]!.end - 1e-9,
+        )
+      }
+    })
+
+    // Regression: on 0%-punctuated Japanese VODs (reproduced on Noel
+    // Meohr67yfNk @ 12836.88s), YouTube's event dDurationMs stretches `end`
+    // across 1s-3.7s real silences, gluing 15s+ into one cue and hard-splitting
+    // mid-word (`なかっ` | `たら`, `思う` | `んで`). Onset-to-onset pause
+    // estimation recovers the real silences and avoids mid-word splits.
+    it('should break 0%-punctuated Japanese runs at true onset-to-onset pauses without mid-word cuts', () => {
+      const tokens: TimedToken[] = [
+        { start: 12836.88, end: 12837.88, text: 'いや' },
+        { start: 12837.88, end: 12838.28, text: 'まずい' },
+        { start: 12838.28, end: 12840.52, text: 'よ' }, // 2.68s onset-to-onset pause
+        { start: 12840.96, end: 12843.96, text: 'もう' }, // 3.72s onset-to-onset pause
+        { start: 12844.68, end: 12845.68, text: 'はあ' },
+        { start: 12845.68, end: 12846.12, text: 'まずい' },
+        { start: 12846.12, end: 12846.48, text: 'え' },
+        { start: 12846.48, end: 12846.72, text: 'まだ' },
+        { start: 12846.72, end: 12847.12, text: 'やり' },
+        { start: 12847.12, end: 12848.12, text: 'たい' },
+        { start: 12848.12, end: 12848.96, text: 'え' },
+        { start: 12848.96, end: 12849.2, text: 'マジ' },
+        { start: 12849.2, end: 12849.36, text: 'で' },
+        { start: 12849.36, end: 12849.72, text: '声' },
+        { start: 12849.72, end: 12850.2, text: 'が' },
+        { start: 12850.2, end: 12850.44, text: 'ちょ' },
+        { start: 12850.44, end: 12850.72, text: '声' },
+        { start: 12850.72, end: 12850.88, text: 'が' },
+        { start: 12850.88, end: 12851.36, text: 'おかしく' },
+        { start: 12851.36, end: 12851.52, text: 'なっ' },
+        { start: 12851.52, end: 12851.92, text: 'たら' },
+        { start: 12851.92, end: 12852.16, text: 'なかっ' },
+        { start: 12852.16, end: 12852.4, text: 'たら' },
+        { start: 12852.4, end: 12852.6, text: 'まだ' },
+        { start: 12852.6, end: 12852.8, text: 'やり' },
+        { start: 12852.8, end: 12852.96, text: 'たい' },
+        { start: 12852.96, end: 12853.04, text: 'ん' },
+        { start: 12853.04, end: 12853.24, text: 'だ' },
+        { start: 12853.24, end: 12854.24, text: 'けど' }, // 1.00s pause
+        { start: 12854.24, end: 12854.48, text: 'ちょ' },
+        { start: 12854.48, end: 12854.88, text: '配信' },
+        { start: 12854.88, end: 12855.04, text: '者' },
+        { start: 12855.04, end: 12855.16, text: 'と' },
+        { start: 12855.16, end: 12855.24, text: 'し' },
+        { start: 12855.24, end: 12855.36, text: 'て' },
+        { start: 12855.36, end: 12855.84, text: '喉' },
+        { start: 12855.84, end: 12856.28, text: '炒める' },
+        { start: 12856.28, end: 12856.4, text: 'の' },
+        { start: 12856.4, end: 12856.84, text: 'は' },
+        { start: 12856.84, end: 12857.12, text: 'ちょっと' },
+        { start: 12857.12, end: 12857.28, text: 'ご' },
+        { start: 12857.28, end: 12857.72, text: 'ハ' },
+        { start: 12857.72, end: 12857.8, text: 'か' },
+        { start: 12857.8, end: 12858.0, text: 'なっ' },
+        { start: 12858.0, end: 12858.08, text: 'て' },
+        { start: 12858.08, end: 12858.28, text: '思う' },
+        { start: 12858.28, end: 12858.88, text: 'ん' },
+        { start: 12858.88, end: 12859.88, text: 'で' }, // 1.00s pause
+        { start: 12859.88, end: 12860.24, text: 'いや' },
+        { start: 12860.24, end: 12860.52, text: '寝る' },
+        { start: 12860.52, end: 12861.0, text: 'わ' },
+      ]
+      const cues = sentencesInSubtitles(tokens, 'ja')
+      expect(cues[0]!.text).toBe('いやまずいよ')
+      expect(cues.some((c) => c.text.endsWith('なかっ'))).toBe(false)
+      expect(cues.some((c) => c.text.endsWith('思う'))).toBe(false)
+      expect(cues.every((c) => c.end - c.start <= 10)).toBe(true)
+    })
+
+    // Regression: reproduced on Koyori QK8HJTKKuW8 (170 dangling filler commas)
+    // and MeQue7FK_Nk (orphan `え、` / `ま、` cues).
+    it('should not orphan leading fillers or strand trailing fillers across CJK comma splits', () => {
+      const tokens: TimedToken[] = [
+        { start: 0, end: 0.2, text: 'え、' },
+        {
+          start: 0.2,
+          end: 4,
+          text: '私が栽培してるアスパラは1年完結型の栽培法で栽培してるアスパラになってまして、',
+        },
+        { start: 4, end: 6, text: 'ブランド化しています。' },
+        { start: 6, end: 8, text: 'CDにはフラゲという文化がありまして、' },
+        { start: 8, end: 9, text: 'そうなので、' },
+        { start: 9, end: 9.2, text: 'え、' },
+        {
+          start: 9.2,
+          end: 13,
+          text: '今日から店頭で買える人もいるかもしれないんです。',
+        },
+      ]
+      const cues = sentencesInSubtitles(tokens, 'ja')
+      expect(cues.map((c) => c.text)).toEqual([
+        'え、私が栽培してるアスパラは1年完結型の栽培法で栽培してるアスパラになってまして、',
+        'ブランド化しています。',
+        'CDにはフラゲという文化がありまして、そうなので、',
+        'え、今日から店頭で買える人もいるかもしれないんです。',
+      ])
+    })
+
+    it('should segment real Japanese ASR cooking video cleanly without a WASM model', async () => {
+      const data = convertYoutubeToStandardFormat(
+        (await import('./assets/timedtext-MeQue7FK_Nk.json'))
+          .default as GetTimedtextResp,
+      )
+      const cues = sentencesInSubtitles(data, 'ja')
+      expect(cues.length).toBeGreaterThan(80)
+      expect(cues.some((c) => /[。、！？]{2,}/.test(c.text))).toBe(false)
+      expect(
+        cues.some((c) => c.text.replace(/[\s。、！？,.?!]/g, '').length === 0),
+      ).toBe(false)
+      expect(cues.some((c) => [...c.text].length > 60)).toBe(false)
+      expect(cues.some((c) => c.text.endsWith('こだわっ'))).toBe(false)
+      expect(
+        cues.some(
+          (c) =>
+            c.text ===
+            'TNファームは1つ1ついいものを作っていいもの出すということで',
+        ),
+      ).toBe(true)
     })
   })
   describe('Chinese subtitle merge', () => {
@@ -1014,11 +1169,11 @@ describe('subtitle-utils', () => {
         mode: 'sentences',
       })
     })
-    it('routes Japanese ASR to the cjk-punct-ja model', () => {
+    it('routes Japanese ASR directly to sentence grouping without a WASM model', () => {
       const data = [{ start: 0, end: 1, text: 'こんにちは' }]
       expect(resolveSubtitleTrack({ rawLang: 'ja-JP', tlang: null, kind: 'asr', data })).toEqual({
         lang: 'ja',
-        mode: 'cjk-punct-ja',
+        mode: 'sentences',
       })
     })
     it('treats manual (non-asr) captions as raw line-level cues', () => {

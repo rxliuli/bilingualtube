@@ -5,7 +5,6 @@ import {
   PunctuationRestorationModel,
   type AnnotatedToken,
 } from './PunctuationRestorationModel'
-import { CjkPunctModel } from './CjkPunctModel'
 import { findUnpunctuatedSpans, isStageTagToken } from './subtitle-utils'
 
 const SPAN_CONTEXT_TOKENS = 10
@@ -88,8 +87,6 @@ interface PunctuationOptions {
   wasmUrl: string
   sherpaModelPath: string
   sherpaVocabPath: string
-  cjkPunctModelPath?: string
-  cjkPunctVocabPath?: string
 }
 
 async function createModel(options?: PunctuationOptions) {
@@ -116,7 +113,6 @@ async function createModel(options?: PunctuationOptions) {
 // ONNX session init costs seconds on a busy YouTube tab and would otherwise
 // be paid again for every video in the same SPA session.
 let sherpaModelPromise: Promise<PunctuationRestorationModel> | null = null
-let cjkModelPromise: Promise<CjkPunctModel> | null = null
 
 export function getSherpaModel(options?: PunctuationOptions) {
   if (!sherpaModelPromise) {
@@ -127,31 +123,6 @@ export function getSherpaModel(options?: PunctuationOptions) {
     })
   }
   return sherpaModelPromise
-}
-
-async function createCjkModel(options: PunctuationOptions) {
-  const t0 = performance.now()
-  const model = new CjkPunctModel()
-  await model.load(
-    options.cjkPunctModelPath ??
-      ('/cjk-punct-ja/model.int8.onnx' satisfies PublicPath),
-    options.cjkPunctVocabPath ?? ('/cjk-punct-ja/vocab.json' satisfies PublicPath),
-    options.wasmUrl,
-  )
-  console.log(
-    `[BilingualTube] cjk-punct-ja model loaded in ${(performance.now() - t0).toFixed(0)}ms`,
-  )
-  return model
-}
-
-export function getCjkModel(options: PunctuationOptions) {
-  if (!cjkModelPromise) {
-    cjkModelPromise = createCjkModel(options)
-    cjkModelPromise.catch(() => {
-      cjkModelPromise = null
-    })
-  }
-  return cjkModelPromise
 }
 
 /**
@@ -231,23 +202,4 @@ export async function* restorePunctuation(
     yield output.slice()
   }
   return output
-}
-
-/**
- * Japanese punctuation restoration via the char-level CJK model. Streams
- * token-with-punctuation arrays for compatibility with the same downstream
- * pipeline that consumes restorePunctuation's output.
- */
-export async function* restorePunctuationJa(
-  tokens: TimedToken[],
-  options: PunctuationOptions,
-): AsyncGenerator<TimedToken[], TimedToken[]> {
-  const model = await getCjkModel(options)
-
-  let result: TimedToken[] = []
-  for await (const annotated of model.annotate(tokens)) {
-    result = annotated
-    yield result
-  }
-  return result
 }
