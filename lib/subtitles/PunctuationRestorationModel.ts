@@ -48,7 +48,7 @@ const EST_SECONDS_PER_CHAR = 0.05
 const MAX_EST_CHARS = 12
 const CENSOR_EST_CHARS = 4
 
-const SPEAKER_PREFIX_RE = /^(>>\s*)/
+const SPEAKER_PREFIX_RE = /^(?:(?:>>|＞＞)\s*)/
 const CENSOR_TOKEN_RE = /^\[\s*_+\s*\]$/u
 const ALNUM_RE = /[\p{L}\p{N}]/gu
 
@@ -63,7 +63,7 @@ export function isCensorToken(text: string): boolean {
   if (prefix) {
     s = s.slice(prefix[0].length).trim()
   }
-  s = s.replace(/[.,!?;:]+$/, '')
+  s = s.replace(/[.,!?;:。、？！]+$/, '')
   return CENSOR_TOKEN_RE.test(s)
 }
 

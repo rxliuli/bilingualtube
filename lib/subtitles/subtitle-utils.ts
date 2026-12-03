@@ -71,7 +71,7 @@ export const MIN_UNPUNCTUATED_SPAN_WORDS = 30
  * Excludes YouTube's censored profanity placeholders (`[ __ ]`, often using
  * NBSP `\u00a0`), which are real spoken words rather than stage directions.
  */
-const STAGE_TAG_TOKEN_RE = /^(?:>>\s*)?\[[^\]]+\]$/
+const STAGE_TAG_TOKEN_RE = /^(?:(?:>>|＞＞)\s*)?\[[^\]]+\]$/
 
 export function isStageTagToken(text: string): boolean {
   if (isCensorToken(text)) return false
@@ -277,7 +277,9 @@ export function hasMissingPunctuation(
   if (tokens.length === 0) return true
 
   if (CJK_LANGS.has(lang)) {
-    const withPunct = tokens.filter((t) => CJK_PUNCT_RE.test(t.text)).length
+    const withPunct = tokens.filter((t) =>
+      CJK_PUNCT_RE.test(t.text.replace(/(?<=\d)[.,](?=\d)/g, '')),
+    ).length
     return withPunct / tokens.length < CJK_PUNCT_RATIO_THRESHOLD
   }
 
@@ -377,6 +379,13 @@ interface SentenceSplitRule {
   commaRegex: RegExp
   specialTags: string[]
   /**
+   * Match any bracketed stage tag via `isStageTagToken` (excluding `[ __ ]`
+   * profanity) instead of only the exact `specialTags` allowlist. Enabled for
+   * CJK where YouTube emits a wide set of stage labels (`[叫び声]`, `[泣き声]`,
+   * `[歌声]`, `[鼻息]`, etc.).
+   */
+  matchAnyStageTag?: boolean
+  /**
    * Minimum character count required on both sides of a comma split so leading
    * spoken fillers (`え、`, `ま、`) are not stranded as orphan cues.
    */
@@ -403,10 +412,32 @@ interface SentenceSplitRule {
    */
   minHardPauseLength?: number
   /**
+   * Deeper silence threshold (seconds) that can also break shorter non-filler
+   * cues (down to `minDeepPauseLength` chars) so 2–3 char reactions aren't
+   * glued across 2–4s silences onto unrelated speech.
+   */
+  deepPauseThresholdSeconds?: number
+  /**
+   * Minimum accumulated characters before `deepPauseThresholdSeconds` triggers.
+   */
+  minDeepPauseLength?: number
+  /**
    * Approximate spoken duration per character used when estimating trailing
    * silence from onset-to-onset span.
    */
   estimatedSecondsPerChar?: number
+  /**
+   * Use script-aware CJK spoken duration estimation (~0.18s/kanji,
+   * ~0.11s/kana-or-other, generous digit/acronym durations, and standalone
+   * comma silence recovery).
+   */
+  cjkScriptAwarePause?: boolean
+  /**
+   * Apply Japanese syntax-aware pause guards (defer splits across bound final
+   * particles/auxiliaries like `よ`/`ね`/`か`/`てる`/`たら`, penalize cuts
+   * after dangling case particles/demonstratives like `の`/`を`/`が`/`この`).
+   */
+  jaSyntaxAware?: boolean
   /**
    * Skip pause estimation on tokens longer than this many characters (e.g.
    * block-level CJK segs whose span covers multiple words rather than a single
@@ -446,15 +477,20 @@ function getCJKSentenceSplitRule(lang: string): SentenceSplitRule {
     hardMaxLength: 55,
     separator: '',
     sentenceStartRegex: /^(>>|＞＞)/,
-    sentenceEndRegex: /[。！？.!?]$/,
+    sentenceEndRegex: /[。！？.!?][」』）】]*$/,
     commaRegex: /[、，,;]$/,
     specialTags: specialTagsMap[lang] || [],
+    matchAnyStageTag: true,
     minCommaSplitLength: 8,
     pauseSplitThresholdSeconds: 0.35,
     minPauseSplitLength: 10,
     hardPauseThresholdSeconds: 1.1,
     minHardPauseLength: 4,
+    deepPauseThresholdSeconds: 1.5,
+    minDeepPauseLength: 2,
     estimatedSecondsPerChar: 0.12,
+    cjkScriptAwarePause: true,
+    jaSyntaxAware: lang === 'ja',
     maxPauseTokenChars: 10,
   }
 }
@@ -478,11 +514,141 @@ const TIME_GAP_THRESHOLD = 2
 // pause even though `convertYoutubeToStandardFormat` stretches each word's
 // `end` to the next word's `start`.
 const ESTIMATED_SECONDS_PER_LETTER = 0.05
+const CJK_KANJI_SECONDS_PER_CHAR = 0.18
+const CJK_KANA_SECONDS_PER_CHAR = 0.11
+const CJK_DIGIT_SECONDS_PER_CHAR = 0.3
+const CJK_ACRONYM_SECONDS_PER_CHAR = 0.3
+const CJK_STANDALONE_COMMA_BUFFER_SECONDS = 0.15
+const CJK_KANJI_CHAR_RE = /[\p{Script=Han}々〆ヵヶ]/u
 const HARD_MAX_FALLBACK_PAUSE_SECONDS = 0.2
-const PURE_PUNCT_TOKEN_RE = /^[。、？！.,?!;]+$/
+const PURE_PUNCT_TOKEN_RE = /^[。、？！.,?!;」』）】]+$/
+const PURE_COMMA_TOKEN_RE = /^[、，,;]+$/
+const PURE_CLOSING_QUOTE_RE = /^[」』）】]+$/
+const LEADING_CLOSING_QUOTE_RE = /^([」』）】]+)(.+)$/
 const UNBREAKABLE_CJK_END_RE = /[っッ「（(『【]$/
 const MAX_FILLER_COMMA_CHARS = 3
 const CJK_BLOCK_COMMA_SPLIT_THRESHOLD = 38
+const JA_DANGLING_PAUSE_PENALTY_SECONDS = 0.65
+const JA_DANGLING_HARD_PAUSE_OVERRIDE_SECONDS = 2.0
+const JA_MAX_BOUND_DEFER_STEPS = 3
+
+// Japanese morphemes that grammatically attach to the preceding token and
+// should not be stranded at the start of a new cue by a pause split.
+const JA_STRICT_BOUND_START_TOKENS = new Set([
+  'か',
+  'よ',
+  'ね',
+  'な',
+  'わ',
+  'さ',
+  'ぞ',
+  'ぜ',
+  'かな',
+  'っけ',
+  'て',
+  'た',
+  'たら',
+  'たり',
+  'たい',
+  'たく',
+  'ない',
+  'なく',
+  'なかっ',
+  'ます',
+  'まし',
+  'ません',
+  'ました',
+  'です',
+  'でし',
+  'でした',
+  'だっ',
+  'ん',
+  'んで',
+  'んだ',
+  'んです',
+  'てる',
+  'てた',
+  'てます',
+  'ちゃう',
+  'ちゃっ',
+  'れる',
+  'られる',
+  'せる',
+  'させる',
+  'を',
+  'が',
+  'に',
+  'へ',
+  'は',
+  'も',
+  'の',
+  'と',
+  'って',
+  'しか',
+  'だけ',
+  'ほど',
+  'くらい',
+  'ぐらい',
+])
+
+// Japanese case/topic particles, demonstratives, and prefixes that demand a
+// following head word and should resist terminating a cue on brief pauses.
+const JA_DANGLING_END_TOKENS = new Set([
+  'の',
+  'を',
+  'が',
+  'に',
+  'へ',
+  'は',
+  'も',
+  'と',
+  'って',
+  'じゃ',
+  'という',
+  'っていう',
+  'この',
+  'その',
+  'あの',
+  'どの',
+  'こんな',
+  'そんな',
+  'あんな',
+  'どんな',
+  'ご',
+  'お',
+  'ちょ',
+])
+
+const JA_TINY_FILLERS = new Set([
+  'え',
+  'えっ',
+  'あ',
+  'あっ',
+  'ま',
+  'まあ',
+  'いや',
+  'あの',
+  'その',
+  'えっと',
+])
+
+function isJaBoundStartToken(text: string): boolean {
+  if (/^[」』）】]/.test(text)) return true
+  const core = text.replace(/[。、？！.,?!;」』）】]+$/, '')
+  return core !== '' && JA_STRICT_BOUND_START_TOKENS.has(core)
+}
+
+function isJaDanglingEndToken(text: string): boolean {
+  return UNBREAKABLE_CJK_END_RE.test(text) || JA_DANGLING_END_TOKENS.has(text)
+}
+
+function isJaTinyFillerBuffer(tokens: TimedToken[]): boolean {
+  const joined = tokens.map((t) => t.text).join('')
+  const stripped = joined.replace(/[、，,;\s]+$/g, '')
+  if (stripped === '') return true
+  if (JA_TINY_FILLERS.has(stripped)) return true
+  return /[、，,;]$/.test(joined) && [...stripped].length <= MAX_FILLER_COMMA_CHARS
+}
 
 // Common abbreviations whose trailing period does not terminate a sentence.
 const ABBREVIATION_END_RE = /\b(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|vs|etc|e\.g|i\.e)\.$/i
@@ -491,17 +657,70 @@ const ABBREVIATION_END_RE = /\b(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|vs|etc|e\.g|i\.e)\.
  * Estimate the trailing silence after a single-word / morpheme ASR token by
  * subtracting its approximate spoken duration from its onset-to-onset span.
  *
- * Returns `0` for multi-word block captions, stage tags (`[music]`), digit
- * tokens (`70%`, `2026`), ALL-CAPS acronyms (`AI`, `USA`), and tokens ending
- * in an unbreakable Japanese sokuon/opening quote (`こだわっ`, `「`).
+ * In default (Latin) mode, returns `0` for multi-word block captions, stage
+ * tags (`[music]`), digit tokens (`70%`, `2026`), ALL-CAPS acronyms (`AI`,
+ * `USA`), and tokens ending in an unbreakable CJK tail (`こだわっ`, `「`).
+ *
+ * In CJK script-aware mode (`cjkScriptAware = true`), uses ~0.18s/kanji and
+ * ~0.11s/kana-or-other, generous spoken durations for digits/ALL-CAPS acronyms
+ * (so normal readings don't false-split while 1.5s–4s real silences still
+ * recover), and recovers real silences carried by standalone `、` tokens.
  */
 function estimateTrailingPause(
   token: TimedToken,
   nextToken?: TimedToken,
   secondsPerChar: number = ESTIMATED_SECONDS_PER_LETTER,
   maxTokenChars?: number,
+  cjkScriptAware: boolean = false,
 ): number {
-  if (/\s|\d|^\[/.test(token.text) || UNBREAKABLE_CJK_END_RE.test(token.text)) {
+  if (/\s|^\[/.test(token.text) || UNBREAKABLE_CJK_END_RE.test(token.text)) {
+    return 0
+  }
+  const span = Math.max(
+    0,
+    (nextToken ? Math.max(token.end, nextToken.start) : token.end) -
+      token.start,
+  )
+
+  if (cjkScriptAware) {
+    if (PURE_COMMA_TOKEN_RE.test(token.text)) {
+      return span - CJK_STANDALONE_COMMA_BUFFER_SECONDS
+    }
+    const chars = [...token.text]
+    if (maxTokenChars !== undefined && chars.length > maxTokenChars) {
+      return 0
+    }
+    const lettersOnly = token.text.replace(/[^\p{L}]/gu, '')
+    const isAllCapsAcronym =
+      lettersOnly.length >= 2 &&
+      lettersOnly === lettersOnly.toUpperCase() &&
+      lettersOnly !== lettersOnly.toLowerCase()
+    let spokenDuration = 0
+    let countedChars = 0
+    for (const ch of chars) {
+      if (CJK_KANJI_CHAR_RE.test(ch)) {
+        spokenDuration += CJK_KANJI_SECONDS_PER_CHAR
+        countedChars++
+      } else if (/[0-9０-９]/.test(ch)) {
+        spokenDuration += CJK_DIGIT_SECONDS_PER_CHAR
+        countedChars++
+      } else if (/\p{L}/u.test(ch)) {
+        spokenDuration += isAllCapsAcronym
+          ? CJK_ACRONYM_SECONDS_PER_CHAR
+          : CJK_KANA_SECONDS_PER_CHAR
+        countedChars++
+      } else if (/[%％$円]/.test(ch)) {
+        spokenDuration += 0.25
+        countedChars++
+      }
+    }
+    if (countedChars === 0) {
+      return 0
+    }
+    return span - spokenDuration
+  }
+
+  if (/\d/.test(token.text)) {
     return 0
   }
   const letters = token.text.replace(/[^\p{L}]/gu, '')
@@ -519,11 +738,6 @@ function estimateTrailingPause(
   ) {
     return 0
   }
-  const span = Math.max(
-    0,
-    (nextToken ? Math.max(token.end, nextToken.start) : token.end) -
-      token.start,
-  )
   return span - letterCount * secondsPerChar
 }
 
@@ -581,7 +795,7 @@ export function splitBlockTokensAtSentenceBoundaries(
         continue
       }
       const sentenceParts = token.text
-        .split(/(?<=[。！？!?])(?![。！？!?])|(?<!^)(?=>>|＞＞)/)
+        .split(/(?<=[。！？!?][」』）】]*)(?![。！？!?」』）】])|(?<!^)(?=>>|＞＞)/)
         .map((p) => p.trim())
         .filter((p) => p !== '')
       const parts: string[] = []
@@ -669,6 +883,13 @@ export function sentencesInSubtitles(
   const sentences: TimedToken[] = []
   let current: TimedToken[] = []
   let lastCommaIndex = -1
+  let pendingHardPauseSteps = 0
+
+  function isSpecialTag(text: string): boolean {
+    return rule.matchAnyStageTag
+      ? isStageTagToken(text)
+      : rule.specialTags.includes(text)
+  }
 
   function emitCurrent() {
     if (current.length > 0) {
@@ -676,6 +897,7 @@ export function sentencesInSubtitles(
       current = []
     }
     lastCommaIndex = -1
+    pendingHardPauseSteps = 0
   }
 
   function splitAtIndex(splitIdx: number) {
@@ -684,6 +906,7 @@ export function sentencesInSubtitles(
     )
     current = current.slice(splitIdx + 1)
     lastCommaIndex = -1
+    pendingHardPauseSteps = 0
     for (let j = 0; j < current.length; j++) {
       const tok = current[j]
       if (tok && rule.commaRegex.test(tok.text)) {
@@ -709,7 +932,7 @@ export function sentencesInSubtitles(
       const tok = normalizedTokens[k]
       if (!tok) continue
       if (prevTok && tok.start - prevTok.end > TIME_GAP_THRESHOLD) break
-      if (rule.specialTags.includes(tok.text)) break
+      if (isSpecialTag(tok.text)) break
       if (rule.sentenceStartRegex.test(tok.text)) break
       remaining += tok.text.length + (remaining > 0 ? rule.separator.length : 0)
       if (remaining >= minChars) return true
@@ -753,11 +976,12 @@ export function sentencesInSubtitles(
     nextTokenIdx: number,
     threshold: number,
     minSideChars: number,
+    allowPenalizedFallback: boolean = false,
   ): number {
     const secondsPerChar =
       rule.estimatedSecondsPerChar ?? ESTIMATED_SECONDS_PER_LETTER
     let bestIdx = -1
-    let bestPause = -Infinity
+    let bestScore = -Infinity
     let prefixLen = 0
     for (let j = 0; j < current.length; j++) {
       const tok = current[j]
@@ -768,25 +992,61 @@ export function sentencesInSubtitles(
         j + 1 < current.length
           ? current[j + 1]
           : normalizedTokens[nextTokenIdx]
+      if (rule.jaSyntaxAware && nextTok && isJaBoundStartToken(nextTok.text)) {
+        continue
+      }
       const pause = estimateTrailingPause(
         tok,
         nextTok,
         secondsPerChar,
         rule.maxPauseTokenChars,
+        Boolean(rule.cjkScriptAwarePause),
       )
+      if (pause < threshold - 1e-9) continue
+      const danglingPenalty =
+        rule.jaSyntaxAware && isJaDanglingEndToken(tok.text)
+          ? JA_DANGLING_PAUSE_PENALTY_SECONDS
+          : 0
+      const score = pause - danglingPenalty
+      if (!allowPenalizedFallback && score < threshold - 1e-9) {
+        continue
+      }
       if (
-        pause >= threshold - 1e-9 &&
-        pause >= bestPause - 1e-9 &&
+        score >= bestScore - 1e-9 &&
         hasEnoughTrailingChars(j, nextTokenIdx, minSideChars)
       ) {
-        bestPause = pause
+        bestScore = score
         bestIdx = j
       }
     }
     return bestIdx
   }
 
-  function emitHardFallback() {
+  function emitHardFallback(nextTokenIdx: number) {
+    if (rule.jaSyntaxAware && current.length > 1) {
+      const minSideChars = rule.minPauseSplitLength ?? 0
+      let prefixLen = getCurrentLength(current, rule.separator)
+      for (let k = current.length - 1; k >= 1; k--) {
+        const tok = current[k]
+        if (!tok) continue
+        const nextTok =
+          k + 1 < current.length
+            ? current[k + 1]
+            : normalizedTokens[nextTokenIdx]
+        const cleanBoundary =
+          !isJaDanglingEndToken(tok.text) &&
+          !(nextTok && isJaBoundStartToken(nextTok.text))
+        if (cleanBoundary && prefixLen >= minSideChars) {
+          if (k === current.length - 1) {
+            emitCurrent()
+          } else {
+            splitAtIndex(k)
+          }
+          return
+        }
+        prefixLen -= tok.text.length + rule.separator.length
+      }
+    }
     // Avoid splitting immediately after an unbreakable CJK tail like `こだわっ`
     // or opening quote `「` when backing off by one token leaves a real cue.
     const last = current.at(-1)
@@ -811,15 +1071,18 @@ export function sentencesInSubtitles(
       emitCurrent()
     }
 
-    // Never emit a standalone pure-punctuation cue (e.g. a stray `。` after a
-    // silence split); fold it onto the preceding emitted sentence instead.
+    // Never emit a standalone pure-punctuation or closing-quote cue (e.g. a
+    // stray `。` or `」` after a silence split); fold it onto the preceding
+    // emitted sentence instead.
     if (current.length === 0 && PURE_PUNCT_TOKEN_RE.test(t.text)) {
       const prevSentence = sentences.at(-1)
       if (prevSentence) {
         const lastChar = prevSentence.text[prevSentence.text.length - 1] ?? ''
-        const nextText = CJK_PUNCT_RE.test(lastChar)
-          ? prevSentence.text
-          : prevSentence.text + t.text
+        const isClosingQuote = PURE_CLOSING_QUOTE_RE.test(t.text)
+        const nextText =
+          !isClosingQuote && CJK_PUNCT_RE.test(lastChar)
+            ? prevSentence.text
+            : prevSentence.text + t.text
         sentences[sentences.length - 1] = {
           start: prevSentence.start,
           end: Math.max(prevSentence.end, t.end),
@@ -829,8 +1092,8 @@ export function sentencesInSubtitles(
       continue
     }
 
-    // [Music] and [Applause] tags become their own sentences
-    if (rule.specialTags.includes(t.text)) {
+    // Stage tags become their own cues
+    if (isSpecialTag(t.text)) {
       emitCurrent()
       sentences.push(t)
       continue
@@ -847,6 +1110,33 @@ export function sentencesInSubtitles(
     // Split on terminal punctuation
     if (rule.sentenceEndRegex.test(t.text)) {
       current.push(t)
+      // Keep trailing closing quotes/brackets (`」』）】`) attached to the
+      // finished sentence instead of stranding them at the start of the next cue.
+      while (i + 1 < normalizedTokens.length) {
+        const peek = normalizedTokens[i + 1]
+        if (!peek) break
+        const lastTok = current[current.length - 1]
+        if (lastTok && peek.start - lastTok.end > TIME_GAP_THRESHOLD) break
+        if (PURE_CLOSING_QUOTE_RE.test(peek.text)) {
+          const quoteEnd = Math.max(lastTok?.end ?? peek.end, peek.end)
+          current.push({ ...peek, end: quoteEnd })
+          i++
+          continue
+        }
+        const leadQuoteMatch = LEADING_CLOSING_QUOTE_RE.exec(peek.text)
+        if (leadQuoteMatch) {
+          const [, closingQuotes = '', rest = ''] = leadQuoteMatch
+          const quoteEnd = Math.max(lastTok?.end ?? peek.start, peek.start)
+          current.push({ start: peek.start, end: quoteEnd, text: closingQuotes })
+          normalizedTokens[i + 1] = {
+            ...peek,
+            start: quoteEnd,
+            end: Math.max(peek.end, quoteEnd),
+            text: rest,
+          }
+        }
+        break
+      }
       if (
         rule.minCommaSplitLength !== undefined &&
         getCurrentLength(current, rule.separator) > rule.maxLength
@@ -867,23 +1157,75 @@ export function sentencesInSubtitles(
     }
 
     const currentLen = getCurrentLength(current, rule.separator)
+    const nextTok = normalizedTokens[i + 1]
+
+    // Complete a hard-pause split that was deferred across a Japanese bound
+    // suffix (`よ`/`ね`/`か`/`てる`/`たら`) once the bound suffix finishes.
+    if (pendingHardPauseSteps > 0) {
+      const nextIsSentenceEnd =
+        nextTok !== undefined && rule.sentenceEndRegex.test(nextTok.text)
+      const nextStillBound =
+        nextTok !== undefined &&
+        (isJaBoundStartToken(nextTok.text) ||
+          PURE_PUNCT_TOKEN_RE.test(nextTok.text))
+      if (nextIsSentenceEnd) {
+        // Let the immediately following terminal punctuation finish this cue.
+        pendingHardPauseSteps = 0
+      } else if (
+        !nextStillBound ||
+        pendingHardPauseSteps >= JA_MAX_BOUND_DEFER_STEPS
+      ) {
+        emitCurrent()
+        continue
+      } else {
+        pendingHardPauseSteps++
+      }
+    }
 
     // Break on large onset-to-onset silences even before `maxLength` is
     // reached (recovers real 1s+ pauses masked by YouTube's `dDurationMs`).
-    if (
-      rule.hardPauseThresholdSeconds !== undefined &&
-      currentLen >= (rule.minHardPauseLength ?? 0)
-    ) {
-      const nextTok = normalizedTokens[i + 1]
+    if (rule.hardPauseThresholdSeconds !== undefined) {
       const trailingPause = estimateTrailingPause(
         t,
         nextTok,
         rule.estimatedSecondsPerChar ?? ESTIMATED_SECONDS_PER_LETTER,
         rule.maxPauseTokenChars,
+        Boolean(rule.cjkScriptAwarePause),
       )
-      if (trailingPause >= rule.hardPauseThresholdSeconds - 1e-9) {
-        emitCurrent()
-        continue
+      const isHeldTinyFiller =
+        Boolean(rule.jaSyntaxAware) &&
+        isJaTinyFillerBuffer(current) &&
+        trailingPause < JA_DANGLING_HARD_PAUSE_OVERRIDE_SECONDS - 1e-9
+      const hitsHardPause =
+        !isHeldTinyFiller &&
+        currentLen >= (rule.minHardPauseLength ?? 0) &&
+        trailingPause >= rule.hardPauseThresholdSeconds - 1e-9
+      const hitsDeepPause =
+        !isHeldTinyFiller &&
+        rule.deepPauseThresholdSeconds !== undefined &&
+        currentLen >= (rule.minDeepPauseLength ?? 0) &&
+        trailingPause >= rule.deepPauseThresholdSeconds - 1e-9
+      if (hitsHardPause || hitsDeepPause) {
+        if (
+          rule.jaSyntaxAware &&
+          nextTok &&
+          (isJaBoundStartToken(nextTok.text) ||
+            PURE_PUNCT_TOKEN_RE.test(nextTok.text))
+        ) {
+          if (!rule.sentenceEndRegex.test(nextTok.text)) {
+            pendingHardPauseSteps = 1
+          }
+        } else if (
+          rule.jaSyntaxAware &&
+          isJaDanglingEndToken(t.text) &&
+          trailingPause < JA_DANGLING_HARD_PAUSE_OVERRIDE_SECONDS - 1e-9
+        ) {
+          // Hold off cutting right after a dangling particle/demonstrative on a
+          // moderate pause so the following head word stays attached.
+        } else {
+          emitCurrent()
+          continue
+        }
       }
     }
 
@@ -904,19 +1246,29 @@ export function sentencesInSubtitles(
       if (pauseIdx >= 0) {
         splitAtIndex(pauseIdx)
       } else if (currentLen > rule.hardMaxLength) {
-        const softPauseIdx = findBestPauseIndex(
+        const cleanSoftPauseIdx = findBestPauseIndex(
           i + 1,
           HARD_MAX_FALLBACK_PAUSE_SECONDS,
           minSideChars,
+          false,
         )
+        const softPauseIdx =
+          cleanSoftPauseIdx >= 0
+            ? cleanSoftPauseIdx
+            : findBestPauseIndex(
+                i + 1,
+                HARD_MAX_FALLBACK_PAUSE_SECONDS,
+                minSideChars,
+                true,
+              )
         if (softPauseIdx >= 0) {
           splitAtIndex(softPauseIdx)
         } else {
-          emitHardFallback()
+          emitHardFallback(i + 1)
         }
       }
     } else if (currentLen > rule.hardMaxLength) {
-      emitHardFallback()
+      emitHardFallback(i + 1)
     }
   }
   if (current.length > 0) {

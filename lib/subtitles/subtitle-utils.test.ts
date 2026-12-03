@@ -95,6 +95,27 @@ describe('subtitle-utils', () => {
       )
       expect(hasMissingPunctuation(data)).false
     })
+    it('should ignore decimal numbers and thousands separators in CJK tracks', () => {
+      const bareJaWithNumbers: TimedToken[] = [
+        { start: 0, end: 0.5, text: 'バージョン' },
+        { start: 0.5, end: 1.0, text: '1.5' },
+        { start: 1.0, end: 1.5, text: 'から' },
+        { start: 1.5, end: 2.0, text: '10.6' },
+        { start: 2.0, end: 2.5, text: 'まで' },
+        { start: 2.5, end: 3.0, text: '約' },
+        { start: 3.0, end: 3.5, text: '1,000' },
+        { start: 3.5, end: 4.0, text: '件' },
+        { start: 4.0, end: 4.5, text: '更新' },
+        { start: 4.5, end: 5.0, text: 'しました' },
+      ]
+      expect(hasMissingPunctuation(bareJaWithNumbers, 'ja')).toBe(true)
+
+      const punctJaWithNumbers: TimedToken[] = [
+        ...bareJaWithNumbers,
+        { start: 5.0, end: 5.2, text: '。' },
+      ]
+      expect(hasMissingPunctuation(punctJaWithNumbers, 'ja')).toBe(false)
+    })
   })
   describe('sentencesInSubtitles', () => {
     it('Should compile subtitle merge correctly', async () => {
@@ -988,6 +1009,10 @@ describe('subtitle-utils', () => {
         .contain('腕ちょっと弱いか')
         .contain('いいんじゃない?')
         .contain('え、なんか割れながらなんです。')
+        // Hard-pause deferral keeps final particle `ね。` attached instead of
+        // emitting an orphan `ね。` cue (206.48s-212.24s).
+        .contain('みんなのコメントをね、ぐるぐるは大丈夫かなね。')
+      expect(contents).not.contain('みんなのコメントをね、ぐるぐるは大丈夫かな')
     })
 
     // Regression: newer YouTube Japanese ASR (`exp=xpe`, reproduced on Pekora
@@ -1140,6 +1165,269 @@ describe('subtitle-utils', () => {
             'TNファームは1つ1ついいものを作っていいもの出すということで',
         ),
       ).toBe(true)
+    })
+
+    it('should isolate all YouTube Japanese stage tags while keeping [ __ ] profanity inline', () => {
+      const tokens: TimedToken[] = [
+        { start: 0, end: 0.5, text: '[泣き声]' },
+        { start: 0.5, end: 1.5, text: '夢を描きながら' },
+        { start: 1.5, end: 2.0, text: '[歌声]' },
+        { start: 2.0, end: 2.5, text: '[叫び声]' },
+        { start: 2.5, end: 3.0, text: '死には' },
+        { start: 3.0, end: 3.5, text: '[\u00a0__\u00a0]' },
+        { start: 3.5, end: 4.5, text: 'んだよあいつは。' },
+        { start: 4.5, end: 5.0, text: '[大歓声]' },
+        { start: 5.0, end: 5.5, text: '[鼻息]' },
+        { start: 5.5, end: 6.0, text: '[うめき声]' },
+      ]
+      const cues = sentencesInSubtitles(tokens, 'ja')
+      expect(cues.map((c) => c.text)).toEqual([
+        '[泣き声]',
+        '夢を描きながら',
+        '[歌声]',
+        '[叫び声]',
+        '死には[\u00a0__\u00a0]んだよあいつは。',
+        '[大歓声]',
+        '[鼻息]',
+        '[うめき声]',
+      ])
+    })
+
+    it('should keep Japanese closing quotes and brackets attached to sentence endings', () => {
+      // Single block-level seg containing quoted sentences + non-terminal quotes
+      const blockCues = sentencesInSubtitles(
+        [
+          {
+            start: 0,
+            end: 6,
+            text: '「ありがとう。」と言った。「猫」が好き。「すごい！？」と驚いた。',
+          },
+        ],
+        'ja',
+      )
+      expect(blockCues.map((c) => c.text)).toEqual([
+        '「ありがとう。」',
+        'と言った。',
+        '「猫」が好き。',
+        '「すごい！？」',
+        'と驚いた。',
+      ])
+      for (let i = 1; i < blockCues.length; i++) {
+        expect(blockCues[i]!.start).toBeGreaterThanOrEqual(
+          blockCues[i - 1]!.end - 1e-9,
+        )
+      }
+
+      // Multi-token split where closing quote sits at start of next token or standalone,
+      // including overlapping YouTube event timestamps (`peek.start < prev.end`).
+      const multiTokenCues = sentencesInSubtitles(
+        [
+          { start: 0, end: 1.5, text: '「ありがとう。' },
+          { start: 1.2, end: 2.4, text: '」と言った。' },
+          { start: 2.4, end: 3.6, text: '『本当に？' },
+          { start: 3.6, end: 3.8, text: '』' },
+          { start: 3.8, end: 5.0, text: 'はい。' },
+        ],
+        'ja',
+      )
+      expect(multiTokenCues.map((c) => c.text)).toEqual([
+        '「ありがとう。」',
+        'と言った。',
+        '『本当に？』',
+        'はい。',
+      ])
+      expect(multiTokenCues[0]!.end).toBe(1.5)
+      expect(multiTokenCues[1]!.start).toBe(1.5)
+      expect(multiTokenCues[1]!.end).toBe(2.4)
+      for (let i = 1; i < multiTokenCues.length; i++) {
+        expect(multiTokenCues[i]!.end).toBeGreaterThanOrEqual(
+          multiTokenCues[i]!.start,
+        )
+        expect(multiTokenCues[i]!.start).toBeGreaterThanOrEqual(
+          multiTokenCues[i - 1]!.end - 1e-9,
+        )
+      }
+    })
+
+    it('should defer hard-pause splits across bound Japanese final particles and auxiliaries', () => {
+      // Reproduced on Noel Meohr67yfNk @ 62.88s (`燃えてるんだ | よ`)
+      const noelFinalParticle: TimedToken[] = [
+        { start: 62.88, end: 63.28, text: '燃え' },
+        { start: 63.28, end: 63.72, text: 'てる' },
+        { start: 63.72, end: 63.84, text: 'ん' },
+        { start: 63.84, end: 65.16, text: 'だ' }, // 1.32s span -> deferred across `よ`
+        { start: 65.16, end: 66.16, text: 'よ' },
+        { start: 66.16, end: 67.6, text: '祝福' },
+        { start: 67.6, end: 68.6, text: 'の' },
+        { start: 68.6, end: 69.36, text: '斧' },
+        { start: 69.36, end: 70.36, text: 'が' },
+        { start: 70.36, end: 70.8, text: '燃え' },
+        { start: 70.8, end: 71.4, text: 'てる' },
+        { start: 71.4, end: 71.52, text: 'ん' },
+        { start: 71.52, end: 73.1, text: 'だ' }, // 1.58s span -> deferred across `よ`
+        { start: 73.1, end: 74.0, text: 'よ' },
+        { start: 74.0, end: 74.6, text: 'いや' },
+        { start: 74.6, end: 75.2, text: 'マジで' },
+      ]
+      const noelCues = sentencesInSubtitles(noelFinalParticle, 'ja')
+      expect(noelCues.map((c) => c.text)).toEqual([
+        '燃えてるんだよ',
+        '祝福の斧が燃えてるんだよ',
+        'いやマジで',
+      ])
+
+      // Reproduced on ABEMA News DbcuS8DYueM @ 36.9s (`見せてもらえます | か`)
+      const abemaQuestion: TimedToken[] = [
+        { start: 36.9, end: 37.5, text: '早速' },
+        { start: 37.5, end: 38.0, text: 'その' },
+        { start: 38.0, end: 38.6, text: '新しい' },
+        { start: 38.6, end: 39.2, text: '紙幣' },
+        { start: 39.2, end: 39.8, text: '見せ' },
+        { start: 39.8, end: 40.2, text: 'て' },
+        { start: 40.2, end: 40.8, text: 'もらえ' },
+        { start: 40.8, end: 42.4, text: 'ます' }, // 1.6s span -> deferred across `か`
+        { start: 42.4, end: 42.7, text: 'か' },
+        { start: 42.7, end: 43.2, text: 'はい' },
+        { start: 43.2, end: 44.0, text: 'こちらです' },
+      ]
+      const abemaCues = sentencesInSubtitles(abemaQuestion, 'ja')
+      expect(abemaCues.map((c) => c.text)).toEqual([
+        '早速その新しい紙幣見せてもらえますか',
+        'はいこちらです',
+      ])
+
+      // Reproduced on Noel Meohr67yfNk @ 131.56s (`考え | てる`)
+      const noelAux: TimedToken[] = [
+        { start: 131.16, end: 131.56, text: 'もう' },
+        { start: 131.56, end: 131.84, text: '明日' },
+        { start: 131.84, end: 131.96, text: 'の' },
+        { start: 131.96, end: 132.08, text: 'こと' },
+        { start: 132.08, end: 132.2, text: 'を' },
+        { start: 132.2, end: 134.04, text: '考え' }, // 1.84s span -> deferred across `てる`
+        { start: 134.04, end: 135.04, text: 'てる' },
+        { start: 135.04, end: 135.64, text: 'でも' },
+        { start: 135.64, end: 136.5, text: '本当好きなの' },
+      ]
+      const auxCues = sentencesInSubtitles(noelAux, 'ja')
+      expect(auxCues.map((c) => c.text)).toEqual([
+        'もう明日のことを考えてる',
+        'でも本当好きなの',
+      ])
+    })
+
+    it('should avoid dangling particle pause cuts and recover silences on standalone commas, short cues, digits, and acronyms', () => {
+      // 1. Standalone `、` carrying a 2.88s silence (`timedtext-japanese.json` @ 369.8s)
+      const commaSilenceCues = sentencesInSubtitles(
+        [
+          { start: 369.0, end: 369.4, text: 'リスナー' },
+          { start: 369.4, end: 369.8, text: 'さん' },
+          { start: 369.8, end: 372.68, text: '、' }, // 2.88s silence on standalone `、`
+          { start: 372.68, end: 373.0, text: '1回' },
+          { start: 373.0, end: 374.0, text: '戻っていい?' },
+        ],
+        'ja',
+      )
+      expect(commaSilenceCues.map((c) => c.text)).toEqual([
+        'リスナーさん、',
+        '1回戻っていい?',
+      ])
+
+      // 2. Short non-filler cue with deep >=1.5s silence splits, while tiny fillers
+      // (`え、`, `えっと、` = 4 chars) are NOT orphaned below 2.0s silence
+      const deepSilenceCues = sentencesInSubtitles(
+        [
+          { start: 0, end: 0.3, text: '本当' },
+          { start: 0.3, end: 3.1, text: 'に' }, // 2.8s silence on 3-char cue -> splits
+          { start: 3.1, end: 4.5, text: '面白いです。' },
+          { start: 5.0, end: 5.2, text: 'え' },
+          { start: 5.2, end: 6.9, text: '、' }, // 1.7s silence on tiny filler `え、` -> kept attached
+          { start: 6.9, end: 8.0, text: 'そうなんですよ。' },
+          { start: 8.5, end: 8.8, text: 'えっと' },
+          { start: 8.8, end: 10.56, text: '、' }, // 1.76s span (1.61s pause) on 4-char `えっと、` -> kept attached
+          { start: 10.56, end: 12.0, text: '次の話に行きます。' },
+        ],
+        'ja',
+      )
+      expect(deepSilenceCues.map((c) => c.text)).toEqual([
+        '本当に',
+        '面白いです。',
+        'え、そうなんですよ。',
+        'えっと、次の話に行きます。',
+      ])
+
+      // 3. Digits & ALL-CAPS acronyms: normal spoken duration doesn't false-split, but real 2.5s silence does
+      const digitAcronymCues = sentencesInSubtitles(
+        [
+          { start: 0, end: 0.3, text: '日本の' },
+          { start: 0.3, end: 1.15, text: 'GDP' }, // 0.85s spoken for 3-letter acronym -> est -0.05s, no split
+          { start: 1.15, end: 1.4, text: 'は' },
+          { start: 1.4, end: 2.0, text: '20' }, // 0.60s spoken for 2 digits -> est 0.00s, no split
+          { start: 2.0, end: 4.9, text: '26' }, // 2.90s span -> est 2.30s real silence -> splits
+          { start: 4.9, end: 6.0, text: '次の話題です。' },
+        ],
+        'ja',
+      )
+      expect(digitAcronymCues.map((c) => c.text)).toEqual([
+        '日本のGDPは2026',
+        '次の話題です。',
+      ])
+
+      // 4. Syntax-aware pause split (>38 chars) prefers clause end over a
+      // slightly longer pause after dangling `の`
+      const syntaxChoiceTokens: TimedToken[] = [
+        { start: 0.0, end: 0.4, text: '私が' },
+        { start: 0.4, end: 0.8, text: '栽培' },
+        { start: 0.8, end: 1.2, text: 'して' },
+        { start: 1.2, end: 1.6, text: 'いる' },
+        { start: 1.6, end: 2.1, text: 'アスパラ' },
+        { start: 2.1, end: 2.3, text: 'は' },
+        { start: 2.3, end: 2.7, text: '1年' },
+        { start: 2.7, end: 3.1, text: '完結型' },
+        { start: 3.1, end: 3.8, text: 'の' }, // 0.70s span (0.59s pause) on dangling `の`
+        { start: 3.8, end: 4.3, text: '栽培法' },
+        { start: 4.3, end: 4.5, text: 'で' },
+        { start: 4.5, end: 4.9, text: '育て' },
+        { start: 4.9, end: 5.7, text: 'まして' }, // 0.80s span (0.47s pause) on clean clause end `まして`
+        { start: 5.7, end: 6.2, text: 'とても' },
+        { start: 6.2, end: 6.6, text: '好評' },
+        { start: 6.6, end: 6.9, text: 'なので' },
+        { start: 6.9, end: 7.4, text: '全国' },
+        { start: 7.4, end: 7.7, text: 'に' },
+        { start: 7.7, end: 8.2, text: '出荷' },
+        { start: 8.2, end: 8.6, text: 'して' },
+        { start: 8.6, end: 9.0, text: 'います' },
+      ]
+      const syntaxCues = sentencesInSubtitles(syntaxChoiceTokens, 'ja')
+      expect(syntaxCues[0]!.text).toBe(
+        '私が栽培しているアスパラは1年完結型の栽培法で育てまして',
+      )
+      expect(syntaxCues[1]!.text).toBe('とても好評なので全国に出荷しています')
+
+      // 5. Hard-55 fallback backs off from bound `考え | たら` instead of splitting mid-word
+      const hardFallbackTokens: TimedToken[] = [
+        { start: 0.0, end: 0.2, text: 'そうですね' },
+        { start: 0.2, end: 0.4, text: 'あとで' },
+        { start: 0.4, end: 0.6, text: '間違えた' },
+        { start: 0.6, end: 0.8, text: 'わ' },
+        { start: 0.8, end: 1.0, text: 'グッズ' },
+        { start: 1.0, end: 1.2, text: 'とかも' },
+        { start: 1.2, end: 1.4, text: '一緒に' },
+        { start: 1.4, end: 1.6, text: '売ってる' },
+        { start: 1.6, end: 1.8, text: 'んで' },
+        { start: 1.8, end: 2.0, text: 'そっちも' },
+        { start: 2.0, end: 2.2, text: '買って' },
+        { start: 2.2, end: 2.4, text: 'ください' },
+        { start: 2.4, end: 2.6, text: 'って言った' },
+        { start: 2.6, end: 2.8, text: 'んですけど' },
+        { start: 2.8, end: 3.0, text: 'それも' },
+        { start: 3.0, end: 3.2, text: 'よく' },
+        { start: 3.2, end: 3.4, text: '考え' },
+        { start: 3.4, end: 3.6, text: 'たら' },
+        { start: 3.6, end: 3.8, text: '間違えました' },
+      ]
+      const fallbackCues = sentencesInSubtitles(hardFallbackTokens, 'ja')
+      expect(fallbackCues.some((c) => c.text.endsWith('考え'))).toBe(false)
+      expect(fallbackCues.some((c) => c.text.startsWith('たら'))).toBe(false)
     })
   })
   describe('Chinese subtitle merge', () => {
