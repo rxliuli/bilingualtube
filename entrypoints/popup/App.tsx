@@ -139,7 +139,7 @@ export function App() {
   }
 
   async function handleCopyJsonl() {
-    if (!reportResult?.ok) return
+    if (!reportResult) return
     try {
       await navigator.clipboard.writeText(
         serializeReportJsonl(reportResult.report),
@@ -152,7 +152,7 @@ export function App() {
   }
 
   async function handleSubmitGitHub() {
-    if (!reportResult?.ok) return
+    if (!reportResult) return
     try {
       const url = buildGitHubIssueUrl(reportResult.report)
       await browser.tabs.create({ url })
@@ -164,7 +164,7 @@ export function App() {
 
   if (reportOpen && reportContext) {
     return (
-      <main className="w-96 space-y-3 p-4">
+      <main key="report-view" className="w-96 space-y-3 p-4">
         <header className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Button
@@ -189,48 +189,46 @@ export function App() {
           </div>
         </header>
 
-        <div className="space-y-2 border-t pt-3">
-          <Label
-            htmlFor="report-edited-text"
-            className="block text-xs leading-relaxed font-normal text-muted-foreground"
-          >
-            Fix punctuation (, . ?) or press Enter to split lines (keep words
-            unchanged)
-          </Label>
-          <textarea
-            id="report-edited-text"
-            rows={5}
-            value={editedText}
-            onChange={(e) => setEditedText(e.currentTarget.value)}
-            className="w-full rounded-md border bg-background px-2.5 py-2 text-xs leading-relaxed shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          />
+        <div className="space-y-2.5 border-t pt-3">
+          <div className="space-y-1.5">
+            <Label
+              htmlFor="report-edited-text"
+              className="block text-xs leading-relaxed font-normal text-muted-foreground"
+            >
+              Captured subtitles (optional: edit punctuation or line breaks)
+            </Label>
+            <textarea
+              id="report-edited-text"
+              rows={5}
+              value={editedText}
+              onChange={(e) => setEditedText(e.currentTarget.value)}
+              className="w-full rounded-md border bg-background px-2.5 py-2 text-xs leading-relaxed shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            />
+          </div>
 
-          {reportResult && !reportResult.ok ? (
-            <p className="text-xs text-destructive" role="alert">
-              {reportResult.error}
-            </p>
-          ) : (
-            <p className="text-xs text-muted-foreground">
-              {reportResult && reportResult.changedCount > 0
-                ? `${reportResult.changedCount} boundary/punctuation fix${reportResult.changedCount > 1 ? 'es' : ''} captured (ready for model fine-tuning).`
-                : 'No changes yet — edit punctuation or line breaks above.'}
-            </p>
-          )}
-
-          <Input
-            type="text"
-            placeholder="Optional note (e.g. speaker switch)"
-            value={note}
-            onChange={(e) => setNote(e.currentTarget.value)}
-            className="h-8 text-xs"
-          />
+          <div className="space-y-1.5">
+            <Label
+              htmlFor="report-note"
+              className="block text-xs font-normal text-muted-foreground"
+            >
+              What&apos;s wrong? (optional)
+            </Label>
+            <Input
+              id="report-note"
+              type="text"
+              placeholder="e.g. Two sentences merged, missing ?, speaker switch"
+              value={note}
+              onChange={(e) => setNote(e.currentTarget.value)}
+              className="h-8 text-xs"
+            />
+          </div>
 
           <div className="flex items-center gap-2 pt-1">
             <Button
               type="button"
               size="sm"
               className="flex-1"
-              disabled={!reportResult?.ok || reportResult.changedCount === 0}
+              disabled={!reportResult}
               onClick={() => {
                 void handleSubmitGitHub()
               }}
@@ -242,7 +240,7 @@ export function App() {
               type="button"
               size="sm"
               variant="outline"
-              disabled={!reportResult?.ok}
+              disabled={!reportResult}
               onClick={() => {
                 void handleCopyJsonl()
               }}
@@ -272,7 +270,7 @@ export function App() {
   }
 
   return (
-    <main className="w-80 space-y-4 p-4">
+    <main key="main-view" className="w-80 space-y-4 p-4">
       <header className="flex items-center justify-between gap-3">
         <div className="flex items-center gap-2.5">
           <img

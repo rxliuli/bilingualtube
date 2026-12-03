@@ -80,15 +80,14 @@ describe('subtitle error reporting', () => {
     ].join('\n')
 
     const res = buildSubtitleErrorReport(ctx, edited, 'Split before free')
-    expect(res.ok).toBe(true)
-    if (!res.ok) return
-
+    expect(res.aligned).toBe(true)
+    expect(res.textEdited).toBe(true)
     // arithmetic -> COMMA (1), [ __ ] -> PERIOD (2)
     expect(res.changedCount).toBe(2)
     const arithIdx = ctx.tokens.findIndex((t) => t.text === 'arithmetic')
     const censorIdx = ctx.tokens.findIndex((t) => t.text === '[\u00a0__\u00a0]')
-    expect(res.report.correctedLabels[arithIdx]).toBe(1)
-    expect(res.report.correctedLabels[censorIdx]).toBe(2)
+    expect(res.report.correctedLabels?.[arithIdx]).toBe(1)
+    expect(res.report.correctedLabels?.[censorIdx]).toBe(2)
 
     const jsonl = serializeReportJsonl(res.report)
     const parsed = JSON.parse(jsonl)
@@ -99,6 +98,8 @@ describe('subtitle error reporting', () => {
     expect(issueUrl).toContain('github.com/rxliuli/bilingualtube/issues/new')
     expect(issueUrl).toContain('F1c_bLRo7KI')
     expect(issueUrl).toContain('14%3A57')
+    const body = new URL(issueUrl).searchParams.get('body')
+    expect(body).toContain('### Corrected')
   })
 
   it('does not include the first token of the following cue when cues are flush (end === next.start)', () => {
@@ -129,16 +130,137 @@ describe('subtitle error reporting', () => {
     expect(ctx.cues).toEqual(['First sentence here.'])
     expect(ctx.tokens.map((t) => t.text)).toEqual(['first', 'sentence', 'here'])
     const res = buildSubtitleErrorReport(ctx, 'First sentence here?')
-    expect(res.ok).toBe(true)
-    if (res.ok) {
-      expect(res.changedCount).toBe(1)
-    }
+    expect(res.aligned).toBe(true)
+    expect(res.changedCount).toBe(1)
+    expect(res.report.correctedLabels).toEqual([0, 0, 3])
   })
 
-  it('rejects edits that delete or alter underlying words', () => {
+  it('allows description-only reports and free-form text edits without blocking submission', () => {
     const ctx = extractSubtitleReportContext(sampleSubtitle, 903.5, 1)!
-    const res = buildSubtitleErrorReport(ctx, 'Missing almost all words.')
-    expect(res.ok).toBe(false)
+
+    // Description-only (text untouched)
+    const noteOnly = buildSubtitleErrorReport(
+      ctx,
+      ctx.cues.join('\n'),
+      'Speaker switches right before free',
+    )
+    expect(noteOnly.aligned).toBe(true)
+    expect(noteOnly.textEdited).toBe(false)
+    expect(noteOnly.changedCount).toBe(0)
+    expect(noteOnly.report.correctedLabels).toBeUndefined()
+    expect(noteOnly.report.afterText).toBeUndefined()
+    expect(noteOnly.report.note).toBe('Speaker switches right before free')
+    const noteUrl = buildGitHubIssueUrl(noteOnly.report)
+    const noteBody = new URL(noteUrl).searchParams.get('body')
+    expect(noteBody).toContain('### Description')
+    expect(noteBody).toContain('### Subtitles')
+
+    // Free-form edit (e.g. words changed or broken bracket) still succeeds cleanly
+    const freeForm = buildSubtitleErrorReport(
+      ctx,
+      'Missing almost all words.',
+      'Rewrote freely',
+    )
+    expect(freeForm.aligned).toBe(false)
+    expect(freeForm.textEdited).toBe(true)
+    expect(freeForm.changedCount).toBe(0)
+    expect(freeForm.report.correctedLabels).toBeUndefined()
+    expect(freeForm.report.afterText).toBe('Missing almost all words.')
+    const freeUrl = buildGitHubIssueUrl(freeForm.report)
+    const freeBody = new URL(freeUrl).searchParams.get('body')
+    expect(freeBody).toContain('### Suggested')
+    expect(freeBody).toContain('### Context Data')
+  })
+
+  it('handles multi-word inline stage tags like [clears throat] and broken brackets gracefully', () => {
+    const stageTagSubtitle: SubtitleEntry = {
+      videoId: 'M3awI8i3h5I',
+      lang: 'en',
+      mode: 'sentences',
+      text: { events: [] },
+      cues: [
+        { start: 1764.0, end: 1765.0, text: '>> Friends?' },
+        { start: 1765.0, end: 1768.0, text: 'Actually, I So, what can I do you for?' },
+        {
+          start: 1768.0,
+          end: 1773.0,
+          text: '>> Well, [clears throat] I am in fact here to supervise preparations for the Summer Sun Celebration.',
+        },
+        { start: 1773.0, end: 1775.0, text: "And you're in charge of the food?" },
+      ],
+      tokens: [
+        { start: 1764.0, end: 1765.0, text: '>> Friends?' },
+        { start: 1765.0, end: 1766.0, text: 'Actually, I' },
+        { start: 1766.0, end: 1768.0, text: 'So, what can I do you for?' },
+        { start: 1768.0, end: 1768.5, text: '>> Well,' },
+        { start: 1768.5, end: 1769.2, text: '[clears throat]' },
+        {
+          start: 1769.2,
+          end: 1773.0,
+          text: 'I am in fact here to supervise preparations for the Summer Sun Celebration.',
+        },
+        { start: 1773.0, end: 1775.0, text: "And you're in charge of the food?" },
+      ],
+    }
+
+    const ctx = extractSubtitleReportContext(stageTagSubtitle, 1767.0, 2)!
+    expect(ctx.modelVersion).toBe('sentences')
+    expect(ctx.tokens).toHaveLength(31)
+
+    // Pressing Enter after `I` stays aligned and produces correctedLabels
+    const splitEdited = ctx.cues
+      .join('\n')
+      .replace('Actually, I So,', 'Actually, I\nSo,')
+    const splitRes = buildSubtitleErrorReport(ctx, splitEdited)
+    expect(splitRes.aligned).toBe(true)
+    expect(splitRes.changedCount).toBe(1)
+    expect(splitRes.report.correctedLabels?.[2]).toBe(2)
+
+    // Accidentally deleting `]` from `[clears throat]` falls back cleanly without blocking
+    const brokenBracket = ctx.cues
+      .join('\n')
+      .replace('[clears throat]', '[clears throat')
+    const brokenRes = buildSubtitleErrorReport(ctx, brokenBracket, 'Split after I')
+    expect(brokenRes.aligned).toBe(false)
+    expect(brokenRes.report.afterText).toContain('[clears throat')
+    expect(brokenRes.report.correctedLabels).toBeUndefined()
+  })
+
+  it('captures mid-line punctuation on [ __ ] censor tokens and standalone dash/symbol tokens cleanly', () => {
+    const sub: SubtitleEntry = {
+      videoId: 'APXxrWED67c',
+      lang: 'en',
+      mode: 'en-punct',
+      modelVersion: 'en-punct-v1',
+      text: { events: [] },
+      cues: [
+        { start: 10.0, end: 13.0, text: 'Wait — oh [\u00a0__\u00a0] really' },
+        { start: 13.0, end: 15.0, text: 'Yes indeed.' },
+      ],
+      tokens: [
+        { start: 10.0, end: 10.5, text: 'Wait', rawText: 'wait', predictedLabel: 0 },
+        { start: 10.5, end: 10.7, text: '—', rawText: '—', predictedLabel: 0 },
+        { start: 10.7, end: 11.2, text: 'oh', rawText: 'oh', predictedLabel: 0 },
+        { start: 11.2, end: 12.0, text: '[\u00a0__\u00a0]', rawText: '[\u00a0__\u00a0]', predictedLabel: 0, isCensor: true },
+        { start: 12.0, end: 13.0, text: 'really', rawText: 'really', predictedLabel: 0 },
+        { start: 13.0, end: 13.8, text: 'Yes', rawText: 'yes', predictedLabel: 0 },
+        { start: 13.8, end: 15.0, text: 'indeed.', rawText: 'indeed', predictedLabel: 2 },
+      ],
+    }
+
+    const ctx = extractSubtitleReportContext(sub, 11.0, 1)!
+    // Adding `?` right after `[ __ ]` in mid-line must be captured as label=3
+    const qEdited = 'Wait — oh [\u00a0__\u00a0]? really\nYes indeed.'
+    const qRes = buildSubtitleErrorReport(ctx, qEdited)
+    expect(qRes.aligned).toBe(true)
+    expect(qRes.changedCount).toBe(1)
+    expect(qRes.report.correctedLabels?.[2]).toBe(3)
+
+    // Merging the two cues by removing the newline must register as a boundary change
+    const merged = buildSubtitleErrorReport(ctx, 'Wait — oh [\u00a0__\u00a0] really Yes indeed.')
+    expect(merged.aligned).toBe(true)
+    expect(merged.changedCount).toBe(1)
+    expect(merged.report.correctedLabels).toEqual([0, 0, 0, 0, 0, 2])
   })
 
   it('formats timestamps cleanly', () => {
