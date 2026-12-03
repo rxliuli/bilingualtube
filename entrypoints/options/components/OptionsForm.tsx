@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { i18n } from '#i18n'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
@@ -14,8 +15,12 @@ import {
 import { toast } from 'sonner'
 import { FaDiscord } from 'react-icons/fa'
 import { ExternalLink } from 'lucide-react'
-import { langs, type ToLang } from '../../../lib/translate/lang'
-import { testOpenAIConnection } from '@/lib/translate/openai'
+import {
+  getDefaultTargetLanguage,
+  getLocalizedLanguageOptions,
+  type ToLang,
+} from '@/lib/translate/lang'
+import { OpenAIConfigError, testOpenAIConnection } from '@/lib/translate/openai'
 import { messager } from '@/lib/message'
 import { IMP_CONNECT_URL } from '@/lib/imp'
 import { cn } from '@/lib/utils'
@@ -23,6 +28,7 @@ import { cn } from '@/lib/utils'
 export function OptionsForm() {
   const [settings, setSettings] = useState<Settings | null>(null)
   const [error, setError] = useState<Error | null>(null)
+  const languageOptions = useMemo(() => getLocalizedLanguageOptions(), [])
 
   // Reload settings whenever storage changes so the options page picks up a
   // new Imp key the connect flow writes in the background (engine + imp.apiKey)
@@ -42,7 +48,7 @@ export function OptionsForm() {
     setSettings((prev) => (prev ? { ...prev, ...updates } : prev))
     getSyncSettings().then((syncSettings) => {
       setSyncSettings({ ...syncSettings, ...updates }).catch((error) => {
-        toast.error('Failed to save settings')
+        toast.error(i18n.t('options.failedToSaveSettings'))
         console.error(error)
       })
     })
@@ -52,7 +58,7 @@ export function OptionsForm() {
     return (
       <div className="flex items-center justify-center min-h-screen">
         <div className="text-destructive">
-          Error loading settings: {error.message}
+          {i18n.t('options.errorLoadingSettings', { message: error.message })}
         </div>
       </div>
     )
@@ -61,7 +67,9 @@ export function OptionsForm() {
   if (!settings) {
     return (
       <div className="flex items-center justify-center min-h-screen">
-        <div className="text-muted-foreground">Loading settings...</div>
+        <div className="text-muted-foreground">
+          {i18n.t('options.loadingSettings')}
+        </div>
       </div>
     )
   }
@@ -80,7 +88,7 @@ export function OptionsForm() {
             className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-primary transition-colors"
           >
             <ExternalLink className="w-3.5 h-3.5" />
-            Explore our other extensions
+            {i18n.t('options.exploreExtensions')}
           </a>
         </div>
         <a
@@ -91,10 +99,12 @@ export function OptionsForm() {
           <Button
             variant="secondary"
             className="px-2.5 sm:px-4"
-            aria-label="Join Group"
+            aria-label={i18n.t('options.joinGroup')}
           >
             <FaDiscord className="h-4 w-4 text-indigo-500" />
-            <span className="hidden sm:inline">Join Group</span>
+            <span className="hidden sm:inline">
+              {i18n.t('options.joinGroup')}
+            </span>
           </Button>
         </a>
       </header>
@@ -105,26 +115,25 @@ export function OptionsForm() {
       >
         {/* Target Language - Always visible */}
         <div className="space-y-2">
-          <Label htmlFor="to">Target Language</Label>
+          <Label htmlFor="to">{i18n.t('common.targetLanguage')}</Label>
           <NativeSelect
             id="to"
-            value={settings.to || 'en'}
+            value={settings.to || getDefaultTargetLanguage()}
             onChange={(e) => updateSetting({ to: e.target.value as ToLang })}
           >
-            {Object.entries(langs)
-              .filter(([code]) => code !== 'auto')
-              .sort(([, nameA], [, nameB]) => nameA.localeCompare(nameB))
-              .map(([code, name]) => (
-                <NativeSelectOption key={code} value={code}>
-                  {name}
-                </NativeSelectOption>
-              ))}
+            {languageOptions.map(({ code, label }) => (
+              <NativeSelectOption key={code} value={code}>
+                {label}
+              </NativeSelectOption>
+            ))}
           </NativeSelect>
         </div>
 
         {/* Subtitle Display - Always visible */}
         <div className="space-y-2">
-          <Label htmlFor="displayMode">Subtitle Display</Label>
+          <Label htmlFor="displayMode">
+            {i18n.t('options.subtitleDisplay')}
+          </Label>
           <NativeSelect
             id="displayMode"
             value={settings.displayMode ?? 'bilingual'}
@@ -133,17 +142,17 @@ export function OptionsForm() {
             }
           >
             <NativeSelectOption value="bilingual">
-              Original + Translation
+              {i18n.t('options.displayModes.bilingual')}
             </NativeSelectOption>
             <NativeSelectOption value="translation-only">
-              Translation only
+              {i18n.t('options.displayModes.translationOnly')}
             </NativeSelectOption>
           </NativeSelect>
         </div>
 
         {/* Engine - Always visible */}
         <div className="space-y-2">
-          <Label htmlFor="engine">Engine</Label>
+          <Label htmlFor="engine">{i18n.t('options.engine')}</Label>
           <NativeSelect
             id="engine"
             value={currentEngine}
@@ -164,7 +173,9 @@ export function OptionsForm() {
         {currentEngine === 'openai' && (
           <>
             <div className="space-y-2">
-              <Label htmlFor="openai-api-key">OpenAI API Key</Label>
+              <Label htmlFor="openai-api-key">
+                {i18n.t('options.openai.apiKey')}
+              </Label>
               <Input
                 id="openai-api-key"
                 type="password"
@@ -177,7 +188,9 @@ export function OptionsForm() {
             </div>
 
             <div className="space-y-2">
-              <Label htmlFor="openai-model">OpenAI Model</Label>
+              <Label htmlFor="openai-model">
+                {i18n.t('options.openai.model')}
+              </Label>
               <Input
                 id="openai-model"
                 type="text"
@@ -190,7 +203,9 @@ export function OptionsForm() {
             </div>
 
             <div className="space-y-2">
-              <Label htmlFor="openai-base-url">OpenAI Base URL</Label>
+              <Label htmlFor="openai-base-url">
+                {i18n.t('options.openai.baseUrl')}
+              </Label>
               <Input
                 id="openai-base-url"
                 type="url"
@@ -225,10 +240,18 @@ function TestConnectionButton({ settings }: { settings: Settings }) {
         baseUrl: settings['openai.baseUrl'],
         model: settings['openai.model'],
       })
-      toast.success('Connection successful!')
+      toast.success(i18n.t('options.openai.connectionSuccess'))
     } catch (e) {
-      const message = e instanceof Error ? e.message : String(e)
-      toast.error('Connection failed: ' + message)
+      let message: string
+      if (e instanceof OpenAIConfigError) {
+        message =
+          e.code === 'api-key-not-set'
+            ? i18n.t('options.openai.apiKeyRequired')
+            : i18n.t('options.openai.baseUrlRequired')
+      } else {
+        message = e instanceof Error ? e.message : String(e)
+      }
+      toast.error(i18n.t('options.openai.connectionFailed', { message }))
     } finally {
       setTesting(false)
     }
@@ -236,7 +259,9 @@ function TestConnectionButton({ settings }: { settings: Settings }) {
 
   return (
     <Button type="button" variant="outline" onClick={handleTest} disabled={testing}>
-      {testing ? 'Testing...' : 'Test Connection'}
+      {testing
+        ? i18n.t('options.openai.testing')
+        : i18n.t('options.openai.testConnection')}
     </Button>
   )
 }
@@ -279,17 +304,20 @@ function ImpCreditsSection({ settings }: { settings: Settings }) {
   }
 
   const statusInfo = {
-    idle: { dot: 'bg-muted', label: 'Not connected' },
+    idle: { dot: 'bg-muted', label: i18n.t('options.imp.notConnected') },
     checking: {
       dot: 'bg-muted animate-pulse',
-      label: 'Checking connection…',
+      label: i18n.t('options.imp.checking'),
     },
-    connected: { dot: 'bg-green-500', label: 'Connected to Imp Credits' },
+    connected: {
+      dot: 'bg-green-500',
+      label: i18n.t('options.imp.connected'),
+    },
     disconnected: {
       dot: 'bg-red-500',
-      label: 'Connection lost — reconnect',
+      label: i18n.t('options.imp.disconnected'),
     },
-    unknown: { dot: 'bg-amber-500', label: "Couldn't verify connection" },
+    unknown: { dot: 'bg-amber-500', label: i18n.t('options.imp.unknown') },
   }[connStatus]
 
   return (
@@ -304,13 +332,13 @@ function ImpCreditsSection({ settings }: { settings: Settings }) {
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Button variant="secondary" onClick={connect}>
-              Reconnect
+              {i18n.t('options.imp.reconnect')}
             </Button>
           </div>
         </div>
       ) : (
         <Button className="w-full" onClick={connect}>
-          Connect Imp Credits
+          {i18n.t('options.imp.connect')}
         </Button>
       )}
     </div>

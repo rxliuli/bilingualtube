@@ -1,0 +1,88 @@
+{
+  "extDescription": "Смотрите YouTube с двуязычными субтитрами для изучения языков и лучшего понимания.",
+  "common": {
+    "targetLanguage": "Язык перевода",
+    "settings": "Настройки"
+  },
+  "popup": {
+    "enableSubtitles": "Включить субтитры",
+    "reportIssueButton": "Сообщить о разбивке субтитров",
+    "errors": {
+      "loadSettings": "Не удалось загрузить настройки. Откройте окно заново.",
+      "saveChange": "Не удалось сохранить изменение. Попробуйте ещё раз.",
+      "saveLanguage": "Не удалось сохранить язык. Попробуйте ещё раз.",
+      "openSettings": "Не удалось открыть настройки. Попробуйте ещё раз.",
+      "copyClipboard": "Не удалось скопировать в буфер обмена.",
+      "openGitHub": "Не удалось открыть страницу GitHub."
+    },
+    "report": {
+      "back": "Назад",
+      "title": "Сообщить о разбивке субтитров",
+      "capturedLabel": "Захваченные субтитры (необязательно: отредактируйте пунктуацию или переносы)",
+      "noteLabel": "Что не так? (необязательно)",
+      "notePlaceholder": "Напр.: склеены два предложения, нет ?, смена говорящего",
+      "submitGitHub": "Отправить на GitHub",
+      "copyJsonl": "Копировать JSONL",
+      "copied": "Скопировано"
+    }
+  },
+  "options": {
+    "exploreExtensions": "Другие наши расширения",
+    "joinGroup": "Сообщество",
+    "loadingSettings": "Загрузка настроек...",
+    "errorLoadingSettings": "Ошибка загрузки настроек: {message}",
+    "failedToSaveSettings": "Не удалось сохранить настройки",
+    "subtitleDisplay": "Отображение субтитров",
+    "displayModes": {
+      "bilingual": "Оригинал + перевод",
+      "translationOnly": "Только перевод"
+    },
+    "engine": "Движок перевода",
+    "openai": {
+      "apiKey": "API-ключ OpenAI",
+      "model": "Модель OpenAI",
+      "baseUrl": "Базовый URL OpenAI",
+      "testConnection": "Проверить подключение",
+      "testing": "Проверка...",
+      "connectionSuccess": "Подключение успешно!",
+      "connectionFailed": "Ошибка подключения: {message}",
+      "apiKeyRequired": "API-ключ не задан",
+      "baseUrlRequired": "Базовый URL не задан"
+    },
+    "imp": {
+      "notConnected": "Не подключено",
+      "checking": "Проверка подключения…",
+      "connected": "Подключено к Imp Credits",
+      "disconnected": "Подключение потеряно — подключите снова",
+      "unknown": "Не удалось проверить подключение",
+      "reconnect": "Переподключить",
+      "connect": "Подключить Imp Credits"
+    }
+  },
+  "theme": {
+    "toggle": "Переключить тему",
+    "light": "Светлая",
+    "dark": "Тёмная",
+    "system": "Системная"
+  },
+  "content": {
+    "subtitleLoaded": "Субтитры BilingualTube загружены"
+  },
+  "impConnect": {
+    "failed": "Ошибка подключения: {error} — повторите попытку в настройках расширения"
+  },
+  "errors": {
+    "unknown": "Неизвестная ошибка",
+    "translationPaused": "Перевод временно приостановлен",
+    "unsupportedEngine": "Движок перевода «{engine}» не поддерживается.",
+    "openaiApiKeyNotSet": "API-ключ OpenAI не задан",
+    "openaiBaseUrlNotSet": "Базовый URL OpenAI не задан",
+    "impNotConnected": "Imp Credits не подключён — подключите его в настройках расширения",
+    "impSessionExpired": "Imp Credits: сеанс истёк — переподключитесь в настройках расширения",
+    "impBalanceLow": "Imp Credits: недостаточно средств — пополните баланс на imp.rxliuli.com",
+    "impPayloadTooLarge": "Imp Credits: слишком много сегментов в одном запросе",
+    "impRateLimited": "Imp Credits: превышен лимит запросов — повторите чуть позже",
+    "impServerError": "Imp Credits: ошибка сервера — повторите чуть позже",
+    "impRequestFailed": "Imp Credits: ошибка запроса ({status})"
+  }
+}

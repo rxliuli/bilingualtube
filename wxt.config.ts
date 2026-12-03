@@ -2,7 +2,7 @@ import { defineConfig, type UserManifest } from 'wxt'
 import tailwindcss from '@tailwindcss/vite'
 
 export default defineConfig({
-  modules: ['@wxt-dev/module-react', '@extport/wxt'],
+  modules: ['@wxt-dev/module-react', '@extport/wxt', '@wxt-dev/i18n/module'],
   extport: {
     extension: 'ext_W3MLtNrma9OXTJg1JN3K',
     safari: {
@@ -43,8 +43,8 @@ export default defineConfig({
   manifest: (env) => {
     const manifest: UserManifest = {
       name: 'BilingualTube',
-      description:
-        'Watch YouTube with bilingual subtitles for language learning and comprehension.',
+      description: '__MSG_extDescription__',
+      default_locale: 'en',
       permissions: ['storage'],
       host_permissions: ['<all_urls>'],
       author: {
@@ -68,9 +68,7 @@ export default defineConfig({
     if (env.browser === 'firefox') {
       manifest.browser_specific_settings = {
         gecko: {
-          id:
-            manifest.name!.toLowerCase().replaceAll(/[^a-z0-9]/g, '-') +
-            '@rxliuli.com',
+          id: 'bilingualtube@rxliuli.com',
           data_collection_permissions: {
             required: ['none'],
           },

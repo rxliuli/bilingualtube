@@ -1,5 +1,10 @@
 import { checkConnection, exchangeCode, humanizeError } from '@rxliuli/imp-credits-sdk'
-import { messager, type ConnectionCheckResult } from '@/lib/message'
+import { i18n } from '#i18n'
+import {
+  messager,
+  type ConnectionCheckResult,
+  type TranslateResponse,
+} from '@/lib/message'
 import {
   getMergedSettings,
   getSyncSettings,
@@ -8,11 +13,49 @@ import {
 } from '@/lib/settings'
 import { microsoft } from '@/lib/translate/microsoft'
 import { google } from '@/lib/translate/google'
-import { openai } from '@/lib/translate/openai'
-import { humanizeImpError, imp } from '@/lib/translate/imp'
-import { createTranslationGate } from '@/lib/translate/backoff'
+import { openai, OpenAIConfigError } from '@/lib/translate/openai'
+import {
+  ApiError,
+  humanizeImpError,
+  imp,
+  ImpNotConnectedError,
+} from '@/lib/translate/imp'
+import { createTranslationGate, TranslateError } from '@/lib/translate/backoff'
 import { IMP_API_BASE, IMP_ORIGIN } from '@/lib/imp'
 import { getCached, setCached, evictOldEntries } from '@/lib/cache'
+
+class UnsupportedEngineError extends TranslateError {
+  engine: string
+  constructor(engine: string) {
+    super('auth', `Translator engine "${engine}" is not supported.`)
+    this.name = 'UnsupportedEngineError'
+    this.engine = engine
+  }
+}
+
+function formatTranslateError(error: unknown): string {
+  if (error instanceof UnsupportedEngineError) {
+    return i18n.t('errors.unsupportedEngine', { engine: error.engine })
+  }
+  if (error instanceof ImpNotConnectedError) {
+    return i18n.t('errors.impNotConnected')
+  }
+  if (error instanceof OpenAIConfigError) {
+    return error.code === 'api-key-not-set'
+      ? i18n.t('errors.openaiApiKeyNotSet')
+      : i18n.t('errors.openaiBaseUrlNotSet')
+  }
+  if (error instanceof ApiError) {
+    const status = error.status
+    if (status === 401) return i18n.t('errors.impSessionExpired')
+    if (status === 402) return i18n.t('errors.impBalanceLow')
+    if (status === 413) return i18n.t('errors.impPayloadTooLarge')
+    if (status === 429) return i18n.t('errors.impRateLimited')
+    if (status >= 500) return i18n.t('errors.impServerError')
+    return i18n.t('errors.impRequestFailed', { status })
+  }
+  return humanizeImpError(error)
+}
 
 // Shared across all YouTube tabs so a 401/402/429 in one tab never lets other
 // tabs (or rapid video switches) keep hammering the backend.
@@ -43,16 +86,16 @@ function getTranslator(settings: Settings) {
     (translator) => translator.name === settings.engine,
   )
   if (!translator) {
-    throw new Error(`Translator engine "${settings.engine}" is not supported.`)
+    throw new UnsupportedEngineError(String(settings.engine ?? ''))
   }
   return translator
 }
 
-async function translate(texts: string[]): Promise<string[]> {
+async function translate(texts: string[]): Promise<TranslateResponse> {
   const settings = await getMergedSettings()
 
   if (settings.enabled === false) {
-    return []
+    return { ok: true, texts: [] }
   }
 
   const targetLang = settings.to!
@@ -76,27 +119,36 @@ async function translate(texts: string[]): Promise<string[]> {
   }
 
   if (uncachedTexts.length === 0) {
-    return results
+    return { ok: true, texts: results }
   }
 
   const gateKey = settingsGateKey(settings)
   if (!translationGate.canAttempt(gateKey)) {
-    throw new Error(
-      translationGate.lastErrorMessage() ?? 'Translation temporarily paused',
-    )
+    const failure = translationGate.lastFailure()
+    return {
+      ok: false,
+      kind: failure?.kind ?? 'transient',
+      message: failure?.message ?? i18n.t('errors.translationPaused'),
+      retryAfterMs: failure?.retryAfterMs,
+    }
   }
 
-  const translator = getTranslator(settings)
   let translated: string[]
   try {
+    const translator = getTranslator(settings)
     translated = await translator.translate(uncachedTexts, targetLang)
     translationGate.recordSuccess()
   } catch (error) {
-    // humanizeImpError passes non-Imp errors through unchanged, so this is
-    // safe to wrap the whole path; Imp 401/402/413/429 become actionable.
-    const message = humanizeImpError(error)
-    translationGate.recordFailure(error, gateKey, message)
-    throw new Error(message)
+    // Classify the raw error before localizing so retry/halt semantics never
+    // depend on English regexes in downstream content scripts.
+    const message = formatTranslateError(error)
+    const recorded = translationGate.recordFailure(error, gateKey, message)
+    return {
+      ok: false,
+      kind: recorded.kind,
+      message: recorded.message,
+      retryAfterMs: recorded.retryAfterMs,
+    }
   }
 
   for (const [i, originalIndex] of uncachedIndices.entries()) {
@@ -114,7 +166,7 @@ async function translate(texts: string[]): Promise<string[]> {
 
   evictOldEntries()
 
-  return results
+  return { ok: true, texts: results }
 }
 
 async function updateEnabledBadge(enabled?: boolean) {

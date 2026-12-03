@@ -120,7 +120,7 @@ export type ToLang = keyof typeof langs
  * Handles various legacy formats and variants
  */
 export function normalizeLanguageCode(lang: string): string {
-  const normalized = lang.toLowerCase().trim()
+  const normalized = lang.toLowerCase().trim().replaceAll('_', '-')
 
   // Handle Simplified Chinese variants
   if (
@@ -152,4 +152,93 @@ export function normalizeLanguageCode(lang: string): string {
   // For other languages, extract the primary language code (e.g., en-US → en)
   const [primary = normalized] = normalized.split('-')
   return primary
+}
+
+const UI_TO_TARGET_LANG_ALIASES: Record<string, ToLang> = {
+  fil: 'tl',
+  in: 'id',
+  jv: 'jw',
+  nb: 'no',
+  nn: 'no',
+}
+
+/**
+ * Returns the active browser UI language (BCP 47 / WebExtension format),
+ * falling back to `navigator.language` and then `'en'`.
+ */
+export function getUILanguage(): string {
+  const g = globalThis as {
+    browser?: { i18n?: { getUILanguage?: () => string } }
+    chrome?: { i18n?: { getUILanguage?: () => string } }
+  }
+  const extLang =
+    g.browser?.i18n?.getUILanguage?.() ?? g.chrome?.i18n?.getUILanguage?.()
+  if (extLang) return extLang
+  if (typeof navigator !== 'undefined' && navigator.language) {
+    return navigator.language
+  }
+  return 'en'
+}
+
+/**
+ * Derives a sensible default target translation language from the browser UI
+ * language, falling back to `'en'` when unsupported.
+ */
+export function getDefaultTargetLanguage(
+  uiLanguage: string = getUILanguage(),
+): ToLang {
+  const normalized = normalizeLanguageCode(uiLanguage)
+  if (normalized in langs) {
+    return normalized as ToLang
+  }
+  return UI_TO_TARGET_LANG_ALIASES[normalized] ?? 'en'
+}
+
+export interface LanguageOption {
+  code: ToLang
+  label: string
+}
+
+/**
+ * Returns all supported target languages with names localized for `uiLanguage`
+ * via `Intl.DisplayNames`, sorted according to `uiLanguage` collation rules.
+ */
+export function getLocalizedLanguageOptions(
+  uiLanguage: string = getUILanguage(),
+): LanguageOption[] {
+  const bcp47Locale = uiLanguage.trim().replaceAll('_', '-') || 'en'
+  let displayNames: Intl.DisplayNames | null = null
+  let safeLocale = 'en'
+  try {
+    if (typeof Intl !== 'undefined' && typeof Intl.DisplayNames === 'function') {
+      displayNames = new Intl.DisplayNames([bcp47Locale], {
+        type: 'language',
+      })
+      safeLocale = bcp47Locale
+    }
+  } catch {
+    displayNames = null
+  }
+
+  return (Object.entries(langs) as [ToLang, string][])
+    .map(([code, fallbackName]) => {
+      let label = fallbackName
+      if (displayNames) {
+        try {
+          const localized = displayNames.of(code)
+          if (localized && localized.toLowerCase() !== code.toLowerCase()) {
+            // Capitalize a leading lowercase letter for locales whose ICU names
+            // are lowercase (e.g. Russian "японский", Portuguese "japonês") so
+            // standalone dropdown entries look consistent.
+            label = localized.replace(/^\p{Ll}/u, (ch) =>
+              ch.toLocaleUpperCase(safeLocale),
+            )
+          }
+        } catch {
+          label = fallbackName
+        }
+      }
+      return { code, label }
+    })
+    .sort((a, b) => a.label.localeCompare(b.label, safeLocale))
 }

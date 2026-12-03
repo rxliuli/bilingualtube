@@ -1,6 +1,6 @@
 import type { OptionalKeysOf } from 'type-fest'
 import { DefaultLLMPrompt } from './translate/openai'
-import { type ToLang } from './translate/lang'
+import { getDefaultTargetLanguage, type ToLang } from './translate/lang'
 
 export type DisplayMode = 'bilingual' | 'translation-only'
 
@@ -23,7 +23,7 @@ export interface Settings {
 
 export function getDefaultSettings(): Pick<Settings, OptionalKeysOf<Settings>> {
   return {
-    to: 'en',
+    to: getDefaultTargetLanguage(),
     engine: 'google',
     displayMode: 'bilingual',
     enabled: true,

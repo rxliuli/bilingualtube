@@ -4,7 +4,10 @@ import { store, type TranslationToken } from '../../lib/store'
 import { eventMessager } from '@/lib/eventMessage'
 import type { GetTimedtextResp } from '../../lib/subtitles/youtube-types'
 import { observeElement } from '@/lib/observeElement'
-import { normalizeLanguageCode } from '@/lib/translate/lang'
+import {
+  getDefaultTargetLanguage,
+  normalizeLanguageCode,
+} from '@/lib/translate/lang'
 import type { DisplayMode } from '@/lib/settings'
 import {
   convertYoutubeToStandardFormat,
@@ -25,7 +28,7 @@ import { extractSubtitleReportContext } from '@/lib/subtitles/errorReport'
 import { restorePunctuation } from '@/lib/subtitles/restorePunctuationInSubtitles'
 import { mergeRestorationUpdate } from '@/lib/subtitles/restorationMerge'
 import { skipWhileRunning } from '@/lib/async-utils'
-import { createTranslationGate } from '@/lib/translate/backoff'
+import { createTranslationGate, TranslateError } from '@/lib/translate/backoff'
 import { mirrorNativeCaptionStyle } from './subtitleStyleMirror'
 import {
   getActiveVideoId,
@@ -572,8 +575,16 @@ function setupSubtitleUI() {
   // Inject subtitle overlay UI component
   const subtitleOverlay = createSubtitleOverlay()
   const stopStyleMirror = mirrorNativeCaptionStyle(subtitleOverlay.element)
+  let disposed = false
+  let hasRenderedCue = false
   if (!isLive()) {
-    subtitleOverlay.update('BilingualTube Subtitle Loaded')
+    void sendProxyRequest(() => eventMessager.sendMessage('getUiStrings'))
+      .then(({ subtitleLoaded }) => {
+        if (!disposed && !hasRenderedCue && !store.subtitle) {
+          subtitleOverlay.update(subtitleLoaded)
+        }
+      })
+      .catch(() => {})
   }
   let currentCue: TranslationToken | null = null
   let currentError: string | null = null
@@ -599,6 +610,7 @@ function setupSubtitleUI() {
     const seq = ++renderVersion
 
     if (cue) {
+      hasRenderedCue = true
       if (!settingsLoaded) {
         await refreshSubtitleSettings().catch(() => {})
         if (signal.aborted || seq !== renderVersion) {
@@ -634,6 +646,7 @@ function setupSubtitleUI() {
     currentDisplayKey = `${currentDisplayMode}:${currentTargetLanguage ?? ''}`
   })
   return () => {
+    disposed = true
     document.head.removeChild(style)
     stopStyleMirror()
     subtitleOverlay.destroy()
@@ -710,7 +723,7 @@ function isSameLanguage(): boolean {
   const sourceLang = store.subtitle?.lang
   if (!sourceLang) return false
 
-  const targetLang = currentTargetLanguage ?? 'en'
+  const targetLang = currentTargetLanguage ?? getDefaultTargetLanguage()
 
   // Normalize to BCP 47 standard format before comparison
   const normalizedSource = normalizeLanguageCode(sourceLang)
@@ -727,7 +740,7 @@ function isChineseVariantConversion(): boolean {
   const sourceLang = store.subtitle?.lang
   if (!sourceLang) return false
 
-  const targetLang = currentTargetLanguage ?? 'en'
+  const targetLang = currentTargetLanguage ?? getDefaultTargetLanguage()
 
   const normalizedSource = normalizeLanguageCode(sourceLang)
   const normalizedTarget = normalizeLanguageCode(targetLang)
@@ -778,10 +791,18 @@ const triggerTranslation = skipWhileRunning(async (currentTime: number) => {
     console.log(`[BilingualTube] Translating ${cuesToTranslate.length} cues`)
 
     const texts = cuesToTranslate.map((cue) => cue.text)
-    const translations = await eventMessager.sendMessage('translate', texts)
+    const response = await eventMessager.sendMessage('translate', texts)
     if (isOutdated()) {
       return
     }
+    if (!response.ok) {
+      throw new TranslateError(
+        response.kind,
+        response.message,
+        response.retryAfterMs,
+      )
+    }
+    const translations = response.texts
 
     translationGate.recordSuccess()
     store.setTranslationError(null)
@@ -816,7 +837,7 @@ async function refreshSubtitleSettings() {
     eventMessager.sendMessage('getSettings'),
   )
   const nextEnabled = settings.enabled ?? true
-  const nextTargetLanguage = settings.to ?? 'en'
+  const nextTargetLanguage = settings.to ?? getDefaultTargetLanguage()
   const nextDisplayMode: DisplayMode = settings.displayMode ?? 'bilingual'
 
   const languageChanged =

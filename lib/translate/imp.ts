@@ -15,6 +15,13 @@ export class ApiError extends Error {
   }
 }
 
+export class ImpNotConnectedError extends Error {
+  constructor() {
+    super('Imp Credits is not connected — connect it in the extension settings')
+    this.name = 'ImpNotConnectedError'
+  }
+}
+
 /**
  * Parse an HTTP `Retry-After` header (delta-seconds or HTTP-date) into a
  * non-negative millisecond delay. Returns undefined when missing or invalid.
@@ -75,9 +82,7 @@ export function imp(options: ImpConfig): Translator {
     async translate(texts, to) {
       if (texts.length === 0) return []
       if (!options.apiKey) {
-        throw new Error(
-          'Imp Credits is not connected — connect it in the extension settings',
-        )
+        throw new ImpNotConnectedError()
       }
 
       const resp = await fetch(`${IMP_API_BASE}/translate`, {

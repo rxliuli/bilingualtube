@@ -1,0 +1,88 @@
+{
+  "extDescription": "Assista ao YouTube com legendas bilíngues para aprender idiomas e compreender melhor o conteúdo.",
+  "common": {
+    "targetLanguage": "Idioma de destino",
+    "settings": "Configurações"
+  },
+  "popup": {
+    "enableSubtitles": "Ativar legendas",
+    "reportIssueButton": "Relatar problema de divisão de legenda",
+    "errors": {
+      "loadSettings": "Não foi possível carregar as configurações. Reabra este pop-up.",
+      "saveChange": "Não foi possível salvar a alteração. Tente novamente.",
+      "saveLanguage": "Não foi possível salvar o idioma. Tente novamente.",
+      "openSettings": "Não foi possível abrir as configurações. Tente novamente.",
+      "copyClipboard": "Não foi possível copiar para a área de transferência.",
+      "openGitHub": "Não foi possível abrir a página de issue do GitHub."
+    },
+    "report": {
+      "back": "Voltar",
+      "title": "Relatar problema de divisão de legenda",
+      "capturedLabel": "Legendas capturadas (opcional: edite a pontuação ou quebras de linha)",
+      "noteLabel": "Qual é o problema? (opcional)",
+      "notePlaceholder": "Ex.: duas frases mescladas, faltando ?, troca de falante",
+      "submitGitHub": "Enviar no GitHub",
+      "copyJsonl": "Copiar JSONL",
+      "copied": "Copiado"
+    }
+  },
+  "options": {
+    "exploreExtensions": "Conheça nossas outras extensões",
+    "joinGroup": "Entrar no grupo",
+    "loadingSettings": "Carregando configurações...",
+    "errorLoadingSettings": "Erro ao carregar configurações: {message}",
+    "failedToSaveSettings": "Falha ao salvar configurações",
+    "subtitleDisplay": "Exibição de legendas",
+    "displayModes": {
+      "bilingual": "Original + Tradução",
+      "translationOnly": "Somente tradução"
+    },
+    "engine": "Mecanismo de tradução",
+    "openai": {
+      "apiKey": "Chave de API da OpenAI",
+      "model": "Modelo da OpenAI",
+      "baseUrl": "URL base da OpenAI",
+      "testConnection": "Testar conexão",
+      "testing": "Testando...",
+      "connectionSuccess": "Conexão bem-sucedida!",
+      "connectionFailed": "Falha na conexão: {message}",
+      "apiKeyRequired": "A chave de API não foi definida",
+      "baseUrlRequired": "A URL base não foi definida"
+    },
+    "imp": {
+      "notConnected": "Não conectado",
+      "checking": "Verificando conexão…",
+      "connected": "Conectado ao Imp Credits",
+      "disconnected": "Conexão perdida — reconecte",
+      "unknown": "Não foi possível verificar a conexão",
+      "reconnect": "Reconectar",
+      "connect": "Conectar Imp Credits"
+    }
+  },
+  "theme": {
+    "toggle": "Alternar tema",
+    "light": "Claro",
+    "dark": "Escuro",
+    "system": "Sistema"
+  },
+  "content": {
+    "subtitleLoaded": "Legendas do BilingualTube carregadas"
+  },
+  "impConnect": {
+    "failed": "Falha na conexão: {error} — tente novamente nas configurações da extensão"
+  },
+  "errors": {
+    "unknown": "Erro desconhecido",
+    "translationPaused": "Tradução pausada temporariamente",
+    "unsupportedEngine": "O mecanismo de tradução \"{engine}\" não é suportado.",
+    "openaiApiKeyNotSet": "A chave de API da OpenAI não foi definida",
+    "openaiBaseUrlNotSet": "A URL base da OpenAI não foi definida",
+    "impNotConnected": "O Imp Credits não está conectado — conecte-o nas configurações da extensão",
+    "impSessionExpired": "Imp Credits: sessão expirada — reconecte nas configurações da extensão",
+    "impBalanceLow": "Imp Credits: saldo insuficiente — recarregue em imp.rxliuli.com",
+    "impPayloadTooLarge": "Imp Credits: segmentos demais em uma única solicitação",
+    "impRateLimited": "Imp Credits: limite de solicitações atingido — tente novamente em breve",
+    "impServerError": "Imp Credits: erro no servidor — tente novamente em breve",
+    "impRequestFailed": "Imp Credits: falha na solicitação ({status})"
+  }
+}

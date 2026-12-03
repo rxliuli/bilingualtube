@@ -1,0 +1,88 @@
+{
+  "extDescription": "Xem YouTube với phụ đề song ngữ giúp học ngoại ngữ và hiểu nội dung dễ dàng hơn.",
+  "common": {
+    "targetLanguage": "Ngôn ngữ đích",
+    "settings": "Cài đặt"
+  },
+  "popup": {
+    "enableSubtitles": "Bật phụ đề",
+    "reportIssueButton": "Báo lỗi ngắt câu phụ đề",
+    "errors": {
+      "loadSettings": "Không thể tải cài đặt. Vui lòng mở lại cửa sổ này.",
+      "saveChange": "Không thể lưu thay đổi. Vui lòng thử lại.",
+      "saveLanguage": "Không thể lưu ngôn ngữ. Vui lòng thử lại.",
+      "openSettings": "Không thể mở trang cài đặt. Vui lòng thử lại.",
+      "copyClipboard": "Không thể sao chép vào khay nhớ tạm.",
+      "openGitHub": "Không thể mở trang GitHub Issue."
+    },
+    "report": {
+      "back": "Quay lại",
+      "title": "Báo lỗi ngắt câu phụ đề",
+      "capturedLabel": "Phụ đề đã ghi nhận (tùy chọn: sửa dấu câu hoặc ngắt dòng)",
+      "noteLabel": "Có vấn đề gì? (tùy chọn)",
+      "notePlaceholder": "VD: Hai câu bị gộp, thiếu dấu ?, đổi người nói",
+      "submitGitHub": "Gửi lên GitHub",
+      "copyJsonl": "Sao chép JSONL",
+      "copied": "Đã sao chép"
+    }
+  },
+  "options": {
+    "exploreExtensions": "Khám phá các tiện ích khác của chúng tôi",
+    "joinGroup": "Tham gia nhóm",
+    "loadingSettings": "Đang tải cài đặt...",
+    "errorLoadingSettings": "Lỗi khi tải cài đặt: {message}",
+    "failedToSaveSettings": "Không thể lưu cài đặt",
+    "subtitleDisplay": "Hiển thị phụ đề",
+    "displayModes": {
+      "bilingual": "Bản gốc + Bản dịch",
+      "translationOnly": "Chỉ bản dịch"
+    },
+    "engine": "Công cụ dịch",
+    "openai": {
+      "apiKey": "OpenAI API Key",
+      "model": "Mô hình OpenAI",
+      "baseUrl": "OpenAI Base URL",
+      "testConnection": "Kiểm tra kết nối",
+      "testing": "Đang kiểm tra...",
+      "connectionSuccess": "Kết nối thành công!",
+      "connectionFailed": "Kết nối thất bại: {message}",
+      "apiKeyRequired": "Chưa thiết lập API Key",
+      "baseUrlRequired": "Chưa thiết lập Base URL"
+    },
+    "imp": {
+      "notConnected": "Chưa kết nối",
+      "checking": "Đang kiểm tra kết nối…",
+      "connected": "Đã kết nối với Imp Credits",
+      "disconnected": "Mất kết nối — vui lòng kết nối lại",
+      "unknown": "Không thể xác minh kết nối",
+      "reconnect": "Kết nối lại",
+      "connect": "Kết nối Imp Credits"
+    }
+  },
+  "theme": {
+    "toggle": "Chuyển đổi giao diện",
+    "light": "Sáng",
+    "dark": "Tối",
+    "system": "Hệ thống"
+  },
+  "content": {
+    "subtitleLoaded": "Đã tải phụ đề BilingualTube"
+  },
+  "impConnect": {
+    "failed": "Kết nối thất bại: {error} — vui lòng thử lại từ phần cài đặt tiện ích"
+  },
+  "errors": {
+    "unknown": "Lỗi không xác định",
+    "translationPaused": "Tạm dừng dịch",
+    "unsupportedEngine": "Công cụ dịch \"{engine}\" không được hỗ trợ.",
+    "openaiApiKeyNotSet": "Chưa thiết lập OpenAI API Key",
+    "openaiBaseUrlNotSet": "Chưa thiết lập OpenAI Base URL",
+    "impNotConnected": "Chưa kết nối Imp Credits — vui lòng kết nối trong phần cài đặt tiện ích",
+    "impSessionExpired": "Imp Credits: phiên đã hết hạn — vui lòng kết nối lại trong phần cài đặt tiện ích",
+    "impBalanceLow": "Imp Credits: số dư không đủ — vui lòng nạp thêm tại imp.rxliuli.com",
+    "impPayloadTooLarge": "Imp Credits: quá nhiều đoạn phụ đề trong một yêu cầu",
+    "impRateLimited": "Imp Credits: vượt giới hạn tốc độ — vui lòng thử lại sau ít phút",
+    "impServerError": "Imp Credits: lỗi máy chủ — vui lòng thử lại sau ít phút",
+    "impRequestFailed": "Imp Credits: yêu cầu thất bại ({status})"
+  }
+}

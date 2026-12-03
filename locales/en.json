@@ -1,0 +1,88 @@
+{
+  "extDescription": "Watch YouTube with bilingual subtitles for language learning and comprehension.",
+  "common": {
+    "targetLanguage": "Target Language",
+    "settings": "Settings"
+  },
+  "popup": {
+    "enableSubtitles": "Enable subtitles",
+    "reportIssueButton": "Report subtitle split issue",
+    "errors": {
+      "loadSettings": "Could not load settings. Please reopen this popup.",
+      "saveChange": "Could not save the change. Please try again.",
+      "saveLanguage": "Could not save the language. Please try again.",
+      "openSettings": "Could not open settings. Please try again.",
+      "copyClipboard": "Could not copy to clipboard.",
+      "openGitHub": "Could not open GitHub issue page."
+    },
+    "report": {
+      "back": "Back",
+      "title": "Report Subtitle Split Issue",
+      "capturedLabel": "Captured subtitles (optional: edit punctuation or line breaks)",
+      "noteLabel": "What's wrong? (optional)",
+      "notePlaceholder": "e.g. Two sentences merged, missing ?, speaker switch",
+      "submitGitHub": "Submit on GitHub",
+      "copyJsonl": "Copy JSONL",
+      "copied": "Copied"
+    }
+  },
+  "options": {
+    "exploreExtensions": "Explore our other extensions",
+    "joinGroup": "Join Group",
+    "loadingSettings": "Loading settings...",
+    "errorLoadingSettings": "Error loading settings: {message}",
+    "failedToSaveSettings": "Failed to save settings",
+    "subtitleDisplay": "Subtitle Display",
+    "displayModes": {
+      "bilingual": "Original + Translation",
+      "translationOnly": "Translation only"
+    },
+    "engine": "Engine",
+    "openai": {
+      "apiKey": "OpenAI API Key",
+      "model": "OpenAI Model",
+      "baseUrl": "OpenAI Base URL",
+      "testConnection": "Test Connection",
+      "testing": "Testing...",
+      "connectionSuccess": "Connection successful!",
+      "connectionFailed": "Connection failed: {message}",
+      "apiKeyRequired": "API Key is not set",
+      "baseUrlRequired": "Base URL is not set"
+    },
+    "imp": {
+      "notConnected": "Not connected",
+      "checking": "Checking connection…",
+      "connected": "Connected to Imp Credits",
+      "disconnected": "Connection lost — reconnect",
+      "unknown": "Couldn't verify connection",
+      "reconnect": "Reconnect",
+      "connect": "Connect Imp Credits"
+    }
+  },
+  "theme": {
+    "toggle": "Toggle theme",
+    "light": "Light",
+    "dark": "Dark",
+    "system": "System"
+  },
+  "content": {
+    "subtitleLoaded": "BilingualTube Subtitle Loaded"
+  },
+  "impConnect": {
+    "failed": "Connect failed: {error} — please retry from the extension settings"
+  },
+  "errors": {
+    "unknown": "Unknown error",
+    "translationPaused": "Translation temporarily paused",
+    "unsupportedEngine": "Translator engine \"{engine}\" is not supported.",
+    "openaiApiKeyNotSet": "OpenAI API key is not set",
+    "openaiBaseUrlNotSet": "OpenAI base URL is not set",
+    "impNotConnected": "Imp Credits is not connected — connect it in the extension settings",
+    "impSessionExpired": "Imp Credits: session expired — reconnect in the extension settings",
+    "impBalanceLow": "Imp Credits: balance too low — top up on imp.rxliuli.com",
+    "impPayloadTooLarge": "Imp Credits: too many segments for one request",
+    "impRateLimited": "Imp Credits: rate limited — try again shortly",
+    "impServerError": "Imp Credits: server error — try again shortly",
+    "impRequestFailed": "Imp Credits: request failed ({status})"
+  }
+}

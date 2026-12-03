@@ -1,0 +1,88 @@
+{
+  "extDescription": "在 YouTube 觀看影片時顯示雙語字幕，協助語言學習與內容理解。",
+  "common": {
+    "targetLanguage": "目標語言",
+    "settings": "設定"
+  },
+  "popup": {
+    "enableSubtitles": "啟用字幕",
+    "reportIssueButton": "回報字幕斷句問題",
+    "errors": {
+      "loadSettings": "無法載入設定，請重新開啟彈出視窗。",
+      "saveChange": "無法儲存變更，請再試一次。",
+      "saveLanguage": "無法儲存語言設定，請再試一次。",
+      "openSettings": "無法開啟設定頁面，請再試一次。",
+      "copyClipboard": "無法複製到剪貼簿。",
+      "openGitHub": "無法開啟 GitHub Issue 頁面。"
+    },
+    "report": {
+      "back": "返回",
+      "title": "回報字幕斷句問題",
+      "capturedLabel": "擷取的字幕（選填：可編輯標點或換行）",
+      "noteLabel": "問題說明（選填）",
+      "notePlaceholder": "例如：兩句話合併、缺少問號、說話者切換",
+      "submitGitHub": "在 GitHub 提交",
+      "copyJsonl": "複製 JSONL",
+      "copied": "已複製"
+    }
+  },
+  "options": {
+    "exploreExtensions": "探索我們的其他擴充功能",
+    "joinGroup": "加入社群",
+    "loadingSettings": "正在載入設定...",
+    "errorLoadingSettings": "載入設定失敗：{message}",
+    "failedToSaveSettings": "儲存設定失敗",
+    "subtitleDisplay": "字幕顯示方式",
+    "displayModes": {
+      "bilingual": "原文 + 譯文",
+      "translationOnly": "僅顯示譯文"
+    },
+    "engine": "翻譯引擎",
+    "openai": {
+      "apiKey": "OpenAI API Key",
+      "model": "OpenAI 模型",
+      "baseUrl": "OpenAI Base URL",
+      "testConnection": "測試連線",
+      "testing": "測試中...",
+      "connectionSuccess": "連線成功！",
+      "connectionFailed": "連線失敗：{message}",
+      "apiKeyRequired": "尚未設定 API Key",
+      "baseUrlRequired": "尚未設定 Base URL"
+    },
+    "imp": {
+      "notConnected": "尚未連線",
+      "checking": "正在檢查連線…",
+      "connected": "已連線至 Imp Credits",
+      "disconnected": "連線已中斷 — 請重新連線",
+      "unknown": "無法驗證連線狀態",
+      "reconnect": "重新連線",
+      "connect": "連線 Imp Credits"
+    }
+  },
+  "theme": {
+    "toggle": "切換佈景主題",
+    "light": "淺色",
+    "dark": "深色",
+    "system": "跟隨系統"
+  },
+  "content": {
+    "subtitleLoaded": "BilingualTube 字幕已載入"
+  },
+  "impConnect": {
+    "failed": "連線失敗：{error} — 請從擴充功能設定重試"
+  },
+  "errors": {
+    "unknown": "未知錯誤",
+    "translationPaused": "翻譯已暫時停止",
+    "unsupportedEngine": "不支援翻譯引擎「{engine}」。",
+    "openaiApiKeyNotSet": "尚未設定 OpenAI API Key",
+    "openaiBaseUrlNotSet": "尚未設定 OpenAI Base URL",
+    "impNotConnected": "尚未連線 Imp Credits — 請在擴充功能設定中連線",
+    "impSessionExpired": "Imp Credits：工作階段已過期 — 請在擴充功能設定中重新連線",
+    "impBalanceLow": "Imp Credits：餘額不足 — 請前往 imp.rxliuli.com 儲值",
+    "impPayloadTooLarge": "Imp Credits：單次請求的字幕片段過多",
+    "impRateLimited": "Imp Credits：請求過於頻繁 — 請稍後再試",
+    "impServerError": "Imp Credits：伺服器錯誤 — 請稍後再試",
+    "impRequestFailed": "Imp Credits：請求失敗（{status}）"
+  }
+}

@@ -23,6 +23,7 @@
     "@rxliuli/vista": "^0.5.3",
     "@tailwindcss/vite": "^4.3.5",
     "@webext-core/messaging": "^4.0.1",
+    "@wxt-dev/i18n": "^0.2.9",
     "class-variance-authority": "^0.7.1",
     "cn": "^0.5.2",
     "comlink": "^4.4.2",

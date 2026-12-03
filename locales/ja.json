@@ -1,0 +1,88 @@
+{
+  "extDescription": "YouTube動画を二言語字幕で視聴し、語学学習や内容理解をサポートします。",
+  "common": {
+    "targetLanguage": "翻訳先の言語",
+    "settings": "設定"
+  },
+  "popup": {
+    "enableSubtitles": "字幕を有効にする",
+    "reportIssueButton": "字幕の区切り問題を報告",
+    "errors": {
+      "loadSettings": "設定を読み込めませんでした。ポップアップを開き直してください。",
+      "saveChange": "変更を保存できませんでした。もう一度お試しください。",
+      "saveLanguage": "言語を保存できませんでした。もう一度お試しください。",
+      "openSettings": "設定ページを開けませんでした。もう一度お試しください。",
+      "copyClipboard": "クリップボードにコピーできませんでした。",
+      "openGitHub": "GitHub の Issue ページを開けませんでした。"
+    },
+    "report": {
+      "back": "戻る",
+      "title": "字幕の区切り問題を報告",
+      "capturedLabel": "取得した字幕（任意：句読点や改行を編集できます）",
+      "noteLabel": "どのような問題ですか？（任意）",
+      "notePlaceholder": "例：2つの文が結合された、？が抜けている、話者の切り替わり",
+      "submitGitHub": "GitHub で送信",
+      "copyJsonl": "JSONL をコピー",
+      "copied": "コピー済み"
+    }
+  },
+  "options": {
+    "exploreExtensions": "その他の拡張機能を見る",
+    "joinGroup": "コミュニティに参加",
+    "loadingSettings": "設定を読み込み中...",
+    "errorLoadingSettings": "設定の読み込みエラー：{message}",
+    "failedToSaveSettings": "設定の保存に失敗しました",
+    "subtitleDisplay": "字幕の表示形式",
+    "displayModes": {
+      "bilingual": "原文 + 翻訳",
+      "translationOnly": "翻訳のみ"
+    },
+    "engine": "翻訳エンジン",
+    "openai": {
+      "apiKey": "OpenAI API キー",
+      "model": "OpenAI モデル",
+      "baseUrl": "OpenAI ベース URL",
+      "testConnection": "接続テスト",
+      "testing": "テスト中...",
+      "connectionSuccess": "接続に成功しました！",
+      "connectionFailed": "接続に失敗しました：{message}",
+      "apiKeyRequired": "API キーが設定されていません",
+      "baseUrlRequired": "ベース URL が設定されていません"
+    },
+    "imp": {
+      "notConnected": "未接続",
+      "checking": "接続を確認中…",
+      "connected": "Imp Credits に接続済み",
+      "disconnected": "接続が切れました — 再接続してください",
+      "unknown": "接続を確認できませんでした",
+      "reconnect": "再接続",
+      "connect": "Imp Credits に接続"
+    }
+  },
+  "theme": {
+    "toggle": "テーマを切り替え",
+    "light": "ライト",
+    "dark": "ダーク",
+    "system": "システム"
+  },
+  "content": {
+    "subtitleLoaded": "BilingualTube 字幕を読み込みました"
+  },
+  "impConnect": {
+    "failed": "接続に失敗しました：{error} — 拡張機能の設定から再試行してください"
+  },
+  "errors": {
+    "unknown": "不明なエラー",
+    "translationPaused": "翻訳を一時停止しています",
+    "unsupportedEngine": "翻訳エンジン「{engine}」には対応していません。",
+    "openaiApiKeyNotSet": "OpenAI API キーが設定されていません",
+    "openaiBaseUrlNotSet": "OpenAI ベース URL が設定されていません",
+    "impNotConnected": "Imp Credits が未接続です — 拡張機能の設定から接続してください",
+    "impSessionExpired": "Imp Credits：セッションの有効期限が切れました — 拡張機能の設定から再接続してください",
+    "impBalanceLow": "Imp Credits：残高が不足しています — imp.rxliuli.com でチャージしてください",
+    "impPayloadTooLarge": "Imp Credits：1回のリクエストに含まれる字幕が多すぎます",
+    "impRateLimited": "Imp Credits：リクエスト制限に達しました — しばらくしてからお試しください",
+    "impServerError": "Imp Credits：サーバーエラーが発生しました — しばらくしてからお試しください",
+    "impRequestFailed": "Imp Credits：リクエストに失敗しました（{status}）"
+  }
+}

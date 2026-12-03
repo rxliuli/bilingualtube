@@ -34,12 +34,23 @@ export interface OpenAIConfig {
   prompt?: string
 }
 
+export type OpenAIConfigErrorCode = 'api-key-not-set' | 'base-url-not-set'
+
+export class OpenAIConfigError extends Error {
+  code: OpenAIConfigErrorCode
+  constructor(code: OpenAIConfigErrorCode, message: string) {
+    super(message)
+    this.name = 'OpenAIConfigError'
+    this.code = code
+  }
+}
+
 export async function testOpenAIConnection(options: OpenAIConfig): Promise<void> {
   if (!options.apiKey) {
-    throw new Error('API Key is not set')
+    throw new OpenAIConfigError('api-key-not-set', 'API Key is not set')
   }
   if (!options.baseUrl) {
-    throw new Error('Base URL is not set')
+    throw new OpenAIConfigError('base-url-not-set', 'Base URL is not set')
   }
   await sendOfCompletion(
     'You are a translator.',
@@ -56,10 +67,16 @@ export function openai(options: OpenAIConfig): Translator {
         return []
       }
       if (!options.apiKey) {
-        throw new Error('OpenAI API key is not set')
+        throw new OpenAIConfigError(
+          'api-key-not-set',
+          'OpenAI API key is not set',
+        )
       }
       if (!options.baseUrl) {
-        throw new Error('OpenAI base URL is not set')
+        throw new OpenAIConfigError(
+          'base-url-not-set',
+          'OpenAI base URL is not set',
+        )
       }
       // Format input with line numbers: [1] text1\n[2] text2\n...
       const numberedInput = text

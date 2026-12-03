@@ -1,0 +1,88 @@
+{
+  "extDescription": "在 YouTube 观看视频时显示双语字幕，助力语言学习与内容理解。",
+  "common": {
+    "targetLanguage": "目标语言",
+    "settings": "设置"
+  },
+  "popup": {
+    "enableSubtitles": "启用字幕",
+    "reportIssueButton": "反馈字幕断句问题",
+    "errors": {
+      "loadSettings": "无法加载设置，请重新打开弹窗。",
+      "saveChange": "无法保存更改，请重试。",
+      "saveLanguage": "无法保存语言设置，请重试。",
+      "openSettings": "无法打开设置页面，请重试。",
+      "copyClipboard": "无法复制到剪贴板。",
+      "openGitHub": "无法打开 GitHub Issue 页面。"
+    },
+    "report": {
+      "back": "返回",
+      "title": "反馈字幕断句问题",
+      "capturedLabel": "已捕获的字幕（可选：修改标点或换行）",
+      "noteLabel": "问题描述（可选）",
+      "notePlaceholder": "例如：两句话合并了、缺少问号、说话人切换",
+      "submitGitHub": "在 GitHub 提交",
+      "copyJsonl": "复制 JSONL",
+      "copied": "已复制"
+    }
+  },
+  "options": {
+    "exploreExtensions": "探索我们的其他扩展",
+    "joinGroup": "加入社群",
+    "loadingSettings": "正在加载设置...",
+    "errorLoadingSettings": "加载设置失败：{message}",
+    "failedToSaveSettings": "保存设置失败",
+    "subtitleDisplay": "字幕显示方式",
+    "displayModes": {
+      "bilingual": "原文 + 译文",
+      "translationOnly": "仅显示译文"
+    },
+    "engine": "翻译引擎",
+    "openai": {
+      "apiKey": "OpenAI API Key",
+      "model": "OpenAI 模型",
+      "baseUrl": "OpenAI Base URL",
+      "testConnection": "测试连接",
+      "testing": "测试中...",
+      "connectionSuccess": "连接成功！",
+      "connectionFailed": "连接失败：{message}",
+      "apiKeyRequired": "未设置 API Key",
+      "baseUrlRequired": "未设置 Base URL"
+    },
+    "imp": {
+      "notConnected": "未连接",
+      "checking": "正在检查连接…",
+      "connected": "已连接到 Imp Credits",
+      "disconnected": "连接已断开 — 请重新连接",
+      "unknown": "无法验证连接状态",
+      "reconnect": "重新连接",
+      "connect": "连接 Imp Credits"
+    }
+  },
+  "theme": {
+    "toggle": "切换主题",
+    "light": "浅色",
+    "dark": "深色",
+    "system": "跟随系统"
+  },
+  "content": {
+    "subtitleLoaded": "BilingualTube 字幕已加载"
+  },
+  "impConnect": {
+    "failed": "连接失败：{error} — 请从扩展设置中重试"
+  },
+  "errors": {
+    "unknown": "未知错误",
+    "translationPaused": "翻译已暂时暂停",
+    "unsupportedEngine": "不支持的翻译引擎「{engine}」。",
+    "openaiApiKeyNotSet": "未设置 OpenAI API Key",
+    "openaiBaseUrlNotSet": "未设置 OpenAI Base URL",
+    "impNotConnected": "尚未连接 Imp Credits — 请在扩展设置中连接",
+    "impSessionExpired": "Imp Credits：登录状态已过期 — 请在扩展设置中重新连接",
+    "impBalanceLow": "Imp Credits：余额不足 — 请前往 imp.rxliuli.com 充值",
+    "impPayloadTooLarge": "Imp Credits：单次请求的字幕片段过多",
+    "impRateLimited": "Imp Credits：请求过于频繁 — 请稍后重试",
+    "impServerError": "Imp Credits：服务器错误 — 请稍后重试",
+    "impRequestFailed": "Imp Credits：请求失败（{status}）"
+  }
+}

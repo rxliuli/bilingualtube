@@ -1,4 +1,5 @@
 import { isForExtension } from '@rxliuli/imp-credits-sdk'
+import { i18n } from '#i18n'
 import { IMP_SRC } from '@/lib/imp'
 import { messager } from '@/lib/message'
 
@@ -47,7 +48,7 @@ export default defineContentScript({
       // On success the success page itself already says "you can close this
       // tab" — nothing else to do here.
       if (!result.ok) {
-        showConnectError(result.error ?? 'Unknown error')
+        showConnectError(result.error ?? i18n.t('errors.unknown'))
       }
     } catch (err) {
       showConnectError(err instanceof Error ? err.message : String(err))
@@ -57,7 +58,7 @@ export default defineContentScript({
 
 function showConnectError(error: string): void {
   const banner = document.createElement('div')
-  banner.textContent = `Connect failed: ${error} — please retry from the extension settings`
+  banner.textContent = i18n.t('impConnect.failed', { error })
   Object.assign(banner.style, {
     position: 'fixed',
     top: '0',

@@ -1,4 +1,5 @@
-import { ApiError } from './imp'
+import { ApiError, ImpNotConnectedError } from './imp'
+import { OpenAIConfigError } from './openai'
 
 export type TranslateErrorKind = 'auth' | 'balance' | 'rate-limit' | 'transient'
 
@@ -8,6 +9,26 @@ export interface ClassifiedTranslateError {
   retryAfterMs?: number
 }
 
+/**
+ * Structured error carrying a pre-classified `kind` and optional `retryAfterMs`
+ * so localized display messages crossing the background/content boundary never
+ * depend on English regex matching for retry/halt decisions.
+ */
+export class TranslateError extends Error {
+  kind: TranslateErrorKind
+  retryAfterMs?: number
+  constructor(
+    kind: TranslateErrorKind,
+    message: string,
+    retryAfterMs?: number,
+  ) {
+    super(message)
+    this.name = 'TranslateError'
+    this.kind = kind
+    this.retryAfterMs = retryAfterMs
+  }
+}
+
 const DEFAULT_BASE_DELAY_MS = 5_000
 const DEFAULT_MAX_DELAY_MS = 60_000
 const DEFAULT_RATE_LIMIT_DELAY_MS = 60_000
@@ -15,10 +36,27 @@ const DEFAULT_BALANCE_COOLDOWN_MS = 30_000
 const DEFAULT_REPROBE_MIN_DELAY_MS = 30_000
 
 /**
- * Classify a translation error from either the background (raw `ApiError`) or
- * a content script (serialized error message crossing extension messaging).
+ * Classify a translation error from either the background (raw `ApiError` or
+ * typed config errors) or a content script (`TranslateError` / serialized text).
  */
 export function classifyTranslateError(error: unknown): ClassifiedTranslateError {
+  if (error instanceof TranslateError) {
+    return {
+      kind: error.kind,
+      message: error.message,
+      ...(error.retryAfterMs !== undefined
+        ? { retryAfterMs: error.retryAfterMs }
+        : {}),
+    }
+  }
+
+  if (
+    error instanceof ImpNotConnectedError ||
+    error instanceof OpenAIConfigError
+  ) {
+    return { kind: 'auth', message: error.message }
+  }
+
   if (error instanceof ApiError) {
     if (error.status === 401 || error.status === 403) {
       return { kind: 'auth', message: error.message }
@@ -93,6 +131,8 @@ export interface TranslationGate {
   allowReprobe(): boolean
   /** Last recorded failure message, if currently gated. */
   lastErrorMessage(): string | null
+  /** Last recorded structured failure, if currently gated. */
+  lastFailure(): ClassifiedTranslateError | null
   /** Unconditionally clear all backoff/halt state. */
   reset(): void
 }
@@ -121,6 +161,7 @@ export function createTranslationGate(
   let lastFailedAt = 0
   let lastKey: string | undefined
   let lastMessage: string | null = null
+  let lastFailureInfo: ClassifiedTranslateError | null = null
 
   function reset() {
     consecutiveFailures = 0
@@ -129,6 +170,7 @@ export function createTranslationGate(
     lastFailedAt = 0
     lastKey = undefined
     lastMessage = null
+    lastFailureInfo = null
   }
 
   return {
@@ -155,6 +197,13 @@ export function createTranslationGate(
       lastFailedAt = t
       lastKey = key
       lastMessage = message
+      lastFailureInfo = {
+        kind: classified.kind,
+        message,
+        ...(classified.retryAfterMs !== undefined
+          ? { retryAfterMs: classified.retryAfterMs }
+          : {}),
+      }
 
       if (classified.kind === 'auth') {
         haltedKind = 'auth'
@@ -212,6 +261,10 @@ export function createTranslationGate(
 
     lastErrorMessage() {
       return lastMessage
+    },
+
+    lastFailure() {
+      return lastFailureInfo
     },
 
     reset,

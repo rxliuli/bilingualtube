@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { classifyTranslateError, createTranslationGate } from './backoff'
-import { ApiError, humanizeImpError } from './imp'
+import {
+  classifyTranslateError,
+  createTranslationGate,
+  TranslateError,
+} from './backoff'
+import { ApiError, humanizeImpError, ImpNotConnectedError } from './imp'
+import { OpenAIConfigError } from './openai'
 
 describe('classifyTranslateError', () => {
   it('classifies ApiError statuses accurately', () => {
@@ -48,6 +53,52 @@ describe('classifyTranslateError', () => {
     expect(
       classifyTranslateError(new Error('502 Bad Gateway')).kind,
     ).toBe('transient')
+  })
+
+  it('classifies structured TranslateError regardless of localized display message', () => {
+    expect(
+      classifyTranslateError(
+        new TranslateError(
+          'balance',
+          'Imp Credits：残高が不足しています — imp.rxliuli.com でチャージしてください',
+        ),
+      ),
+    ).toEqual({
+      kind: 'balance',
+      message:
+        'Imp Credits：残高が不足しています — imp.rxliuli.com でチャージしてください',
+    })
+
+    expect(
+      classifyTranslateError(
+        new TranslateError(
+          'auth',
+          'Imp Credits：登录状态已过期 — 请在扩展设置中重新连接',
+        ),
+      ).kind,
+    ).toBe('auth')
+
+    expect(
+      classifyTranslateError(
+        new TranslateError(
+          'rate-limit',
+          'Imp Credits: 요청 한도를 초과했습니다 — 잠시 후 다시 시도해 주세요',
+          30_000,
+        ),
+      ),
+    ).toEqual({
+      kind: 'rate-limit',
+      message:
+        'Imp Credits: 요청 한도를 초과했습니다 — 잠시 후 다시 시도해 주세요',
+      retryAfterMs: 30_000,
+    })
+
+    expect(classifyTranslateError(new ImpNotConnectedError()).kind).toBe('auth')
+    expect(
+      classifyTranslateError(
+        new OpenAIConfigError('api-key-not-set', 'API key missing'),
+      ).kind,
+    ).toBe('auth')
   })
 })
 
@@ -175,9 +226,14 @@ describe('createTranslationGate (cooldown mode — background)', () => {
 
     expect(gate.canAttempt('imp:key1')).toBe(false)
     expect(gate.lastErrorMessage()).toBe(humanized)
+    expect(gate.lastFailure()).toEqual({
+      kind: 'balance',
+      message: humanized,
+    })
 
     // Switching engine or reconnecting immediately clears the gate.
     expect(gate.canAttempt('google:')).toBe(true)
+    expect(gate.lastFailure()).toBeNull()
 
     // Re-trigger 402 and verify cooldown expires after 30s.
     gate.recordFailure(new ApiError(402, 'low'), 'imp:key1', humanized)

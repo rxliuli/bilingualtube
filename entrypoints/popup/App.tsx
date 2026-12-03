@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { browser } from 'wxt/browser'
+import { i18n } from '#i18n'
 import {
   ArrowLeft,
   Check,
@@ -28,7 +29,11 @@ import {
   serializeReportJsonl,
   type SubtitleReportContext,
 } from '@/lib/subtitles/errorReport'
-import { langs, type ToLang } from '@/lib/translate/lang'
+import {
+  getDefaultTargetLanguage,
+  getLocalizedLanguageOptions,
+  type ToLang,
+} from '@/lib/translate/lang'
 
 async function fetchActiveTabReportContext(): Promise<SubtitleReportContext | null> {
   try {
@@ -46,7 +51,9 @@ async function fetchActiveTabReportContext(): Promise<SubtitleReportContext | nu
 
 export function App() {
   const [enabled, setEnabledState] = useState(true)
-  const [targetLanguage, setTargetLanguageState] = useState<ToLang>('en')
+  const [targetLanguage, setTargetLanguageState] = useState<ToLang>(() =>
+    getDefaultTargetLanguage(),
+  )
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -57,6 +64,7 @@ export function App() {
   const [editedText, setEditedText] = useState('')
   const [note, setNote] = useState('')
   const [copied, setCopied] = useState(false)
+  const languageOptions = useMemo(() => getLocalizedLanguageOptions(), [])
 
   useEffect(() => {
     let active = true
@@ -69,7 +77,7 @@ export function App() {
         ])
         if (active) {
           setEnabledState(settings.enabled ?? true)
-          setTargetLanguageState(settings.to ?? 'en')
+          setTargetLanguageState(settings.to ?? getDefaultTargetLanguage())
           setReportContext(ctx)
           if (ctx) {
             setEditedText(ctx.cues.join('\n'))
@@ -78,7 +86,7 @@ export function App() {
         }
       } catch {
         if (active) {
-          setError('Could not load settings. Please reopen this popup.')
+          setError(i18n.t('popup.errors.loadSettings'))
         }
       }
     }
@@ -102,7 +110,7 @@ export function App() {
       await setEnabled(nextEnabled)
       setEnabledState(nextEnabled)
     } catch {
-      setError('Could not save the change. Please try again.')
+      setError(i18n.t('popup.errors.saveChange'))
     } finally {
       setSaving(false)
     }
@@ -115,7 +123,7 @@ export function App() {
       await setTargetLanguage(nextLanguage)
       setTargetLanguageState(nextLanguage)
     } catch {
-      setError('Could not save the language. Please try again.')
+      setError(i18n.t('popup.errors.saveLanguage'))
     } finally {
       setSaving(false)
     }
@@ -126,7 +134,7 @@ export function App() {
       await browser.runtime.openOptionsPage()
       window.close()
     } catch {
-      setError('Could not open settings. Please try again.')
+      setError(i18n.t('popup.errors.openSettings'))
     }
   }
 
@@ -147,7 +155,7 @@ export function App() {
       setCopied(true)
       setTimeout(() => setCopied(false), 2000)
     } catch {
-      setError('Could not copy to clipboard.')
+      setError(i18n.t('popup.errors.copyClipboard'))
     }
   }
 
@@ -158,7 +166,7 @@ export function App() {
       await browser.tabs.create({ url })
       window.close()
     } catch {
-      setError('Could not open GitHub issue page.')
+      setError(i18n.t('popup.errors.openGitHub'))
     }
   }
 
@@ -171,14 +179,14 @@ export function App() {
               variant="ghost"
               size="icon-sm"
               type="button"
-              aria-label="Back"
+              aria-label={i18n.t('popup.report.back')}
               onClick={() => setReportOpen(false)}
             >
               <ArrowLeft className="size-4" aria-hidden="true" />
             </Button>
             <div>
               <h1 className="text-sm font-semibold tracking-tight">
-                Report Subtitle Split Issue
+                {i18n.t('popup.report.title')}
               </h1>
               <p className="text-xs text-muted-foreground">
                 {reportContext.videoId} @{' '}
@@ -195,7 +203,7 @@ export function App() {
               htmlFor="report-edited-text"
               className="block text-xs leading-relaxed font-normal text-muted-foreground"
             >
-              Captured subtitles (optional: edit punctuation or line breaks)
+              {i18n.t('popup.report.capturedLabel')}
             </Label>
             <textarea
               id="report-edited-text"
@@ -211,12 +219,12 @@ export function App() {
               htmlFor="report-note"
               className="block text-xs font-normal text-muted-foreground"
             >
-              What&apos;s wrong? (optional)
+              {i18n.t('popup.report.noteLabel')}
             </Label>
             <Input
               id="report-note"
               type="text"
-              placeholder="e.g. Two sentences merged, missing ?, speaker switch"
+              placeholder={i18n.t('popup.report.notePlaceholder')}
               value={note}
               onChange={(e) => setNote(e.currentTarget.value)}
               className="h-8 text-xs"
@@ -234,7 +242,7 @@ export function App() {
               }}
             >
               <ExternalLink className="size-3.5" aria-hidden="true" />
-              Submit on GitHub
+              {i18n.t('popup.report.submitGitHub')}
             </Button>
             <Button
               type="button"
@@ -248,12 +256,12 @@ export function App() {
               {copied ? (
                 <>
                   <Check className="size-3.5" aria-hidden="true" />
-                  Copied
+                  {i18n.t('popup.report.copied')}
                 </>
               ) : (
                 <>
                   <Copy className="size-3.5" aria-hidden="true" />
-                  Copy JSONL
+                  {i18n.t('popup.report.copyJsonl')}
                 </>
               )}
             </Button>
@@ -289,8 +297,8 @@ export function App() {
           variant="ghost"
           size="icon-sm"
           type="button"
-          aria-label="Settings"
-          title="Settings"
+          aria-label={i18n.t('common.settings')}
+          title={i18n.t('common.settings')}
           onClick={() => {
             void openSettings()
           }}
@@ -302,7 +310,7 @@ export function App() {
       <div className="space-y-4 border-t pt-4">
         <div className="flex items-center justify-between gap-4">
           <Label htmlFor="bilingual-enabled" className="cursor-pointer">
-            Enable subtitles
+            {i18n.t('popup.enableSubtitles')}
           </Label>
           <Switch
             id="bilingual-enabled"
@@ -315,7 +323,9 @@ export function App() {
         </div>
 
         <div className="space-y-2 [&_[data-slot=native-select-wrapper]]:w-full">
-          <Label htmlFor="target-language">Target Language</Label>
+          <Label htmlFor="target-language">
+            {i18n.t('common.targetLanguage')}
+          </Label>
           <NativeSelect
             id="target-language"
             value={targetLanguage}
@@ -324,14 +334,11 @@ export function App() {
               void handleLanguageChange(event.currentTarget.value as ToLang)
             }}
           >
-            {Object.entries(langs)
-              .filter(([code]) => code !== 'auto')
-              .sort(([, nameA], [, nameB]) => nameA.localeCompare(nameB))
-              .map(([code, name]) => (
-                <NativeSelectOption key={code} value={code}>
-                  {name}
-                </NativeSelectOption>
-              ))}
+            {languageOptions.map(({ code, label }) => (
+              <NativeSelectOption key={code} value={code}>
+                {label}
+              </NativeSelectOption>
+            ))}
           </NativeSelect>
         </div>
 
@@ -346,7 +353,7 @@ export function App() {
             >
               <span className="inline-flex items-center gap-1.5">
                 <Flag className="size-3.5" aria-hidden="true" />
-                Report subtitle split issue
+                {i18n.t('popup.reportIssueButton')}
               </span>
               <span className="text-muted-foreground">
                 {formatTimestamp(reportContext.windowStartSec)}
