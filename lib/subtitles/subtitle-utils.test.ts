@@ -12,6 +12,7 @@ import {
 } from './subtitle-utils'
 import type { GetTimedtextResp, TimedtextEvent } from './youtube-types'
 import type { TimedToken } from './PunctuationRestorationModel'
+import { segmentRestoredTrack } from './dpSegmenter'
 import { restorePunctuation } from './restorePunctuationInSubtitles'
 
 describe('subtitle-utils', () => {
@@ -21,6 +22,99 @@ describe('subtitle-utils', () => {
         (await import('./assets/timedtext.json')).default as GetTimedtextResp,
       )
       expect(data).not.empty
+    })
+
+    it('tags YouTube ASR hangoverLen while guarding block/manual 1-seg events and stage tags', () => {
+      const resp: GetTimedtextResp = {
+        events: [
+          // Event 0: normal multi-word streaming event
+          {
+            tStartMs: 1000,
+            dDurationMs: 2000,
+            segs: [
+              { utf8: 'you' },
+              { utf8: ' are', tOffsetMs: 200 },
+              { utf8: ' my', tOffsetMs: 400 },
+            ],
+          },
+          // Event 1: 1000ms drift -> hangoverLen = 1 on seg[0] only
+          {
+            tStartMs: 5000,
+            dDurationMs: 3000,
+            segs: [
+              { utf8: 'son' },
+              { utf8: ' next', tOffsetMs: 1000 },
+              { utf8: ' line', tOffsetMs: 1300 },
+            ],
+          },
+          // Event 2: 2-seg hangover (dt1 <= 600 && dt2 in [990..1085]) -> hangoverLen = 2
+          {
+            tStartMs: 10000,
+            dDurationMs: 3000,
+            segs: [
+              { utf8: 'ん' },
+              { utf8: 'です', tOffsetMs: 320 },
+              { utf8: 'ゲーム', tOffsetMs: 1320 },
+            ],
+          },
+          // Event 3: 1-seg standalone word preceded by multi-seg event -> hangoverLen = 1
+          {
+            tStartMs: 16000,
+            dDurationMs: 1000,
+            segs: [{ utf8: 'reasons' }],
+          },
+          // Event 4: 1-seg preceded by 1-seg (prevEvSegCount < 2) -> NOT tagged
+          {
+            tStartMs: 20000,
+            dDurationMs: 1000,
+            segs: [{ utf8: 'manual' }],
+          },
+          // Event 5: multi-seg then stage tag -> stage tag is NEVER tagged
+          {
+            tStartMs: 22000,
+            dDurationMs: 2000,
+            segs: [{ utf8: 'hello' }, { utf8: ' there', tOffsetMs: 240 }],
+          },
+          {
+            tStartMs: 25000,
+            dDurationMs: 2000,
+            segs: [{ utf8: '[Music]' }, { utf8: ' ok', tOffsetMs: 1000 }],
+          },
+          // Event 7: multi-seg then 1-seg multi-word block -> NOT tagged
+          {
+            tStartMs: 28000,
+            dDurationMs: 2000,
+            segs: [{ utf8: 'first' }, { utf8: ' second', tOffsetMs: 240 }],
+          },
+          {
+            tStartMs: 32000,
+            dDurationMs: 2000,
+            segs: [{ utf8: 'whole sentence block' }],
+          },
+        ],
+      }
+
+      const tokens = convertYoutubeToStandardFormat(resp)
+      const byText = (txt: string) => tokens.find((t) => t.text === txt)
+      expect(byText('you')?.hangoverLen).toBeUndefined()
+      expect(byText('son')?.hangoverLen).toBe(1)
+      expect(byText('next')?.hangoverLen).toBeUndefined()
+      expect(byText('ん')?.hangoverLen).toBe(2)
+      expect(byText('です')?.hangoverLen).toBeUndefined()
+      expect(byText('reasons')?.hangoverLen).toBe(1)
+      expect(byText('manual')?.hangoverLen).toBeUndefined()
+      expect(byText('[Music]')?.hangoverLen).toBeUndefined()
+      expect(byText('whole sentence block')?.hangoverLen).toBeUndefined()
+
+      // splitBlockTokensToWords strips hangoverLen on split pieces and clamps negative duration
+      const split = splitBlockTokensToWords([
+        { start: 5.0, end: 4.5, text: 'two words', hangoverLen: 1 },
+      ])
+      expect(split).toHaveLength(2)
+      expect(split[0]!.hangoverLen).toBeUndefined()
+      expect(split[1]!.hangoverLen).toBeUndefined()
+      expect(split[0]!.end).toBeGreaterThanOrEqual(split[0]!.start)
+      expect(split[1]!.end).toBeGreaterThanOrEqual(split[1]!.start)
     })
   })
   describe('hasMissingPunctuation', () => {
@@ -1586,6 +1680,64 @@ describe('subtitle-utils', () => {
           data: idTokens,
         }),
       ).toEqual({ lang: 'id', mode: 'sentences' })
+    })
+  })
+
+  describe('YouTube 1000ms drift Layer A + Layer B end-to-end regressions', () => {
+    it('fixes Layer B pause-corrupted 1000ms drift on timedtext-mlp-s9-e16 ("You kidding me?") and timedtext-mlp-s5-e22 ("What\'s going on here?")', async () => {
+      // 1. timedtext-mlp-s9-e16 @ 669s: previously "You kidding?" | "Me?"
+      const s9e16 = (await import('./assets/timedtext-mlp-s9-e16.json'))
+        .default as GetTimedtextResp
+      const s9Tokens = splitBlockTokensToWords(
+        convertYoutubeToStandardFormat(s9e16),
+      ).filter((t) => t.start >= 640 && t.start <= 700)
+      let s9Restored = s9Tokens
+      for await (const processed of restorePunctuation(s9Tokens)) {
+        s9Restored = processed
+      }
+      const s9Cues = segmentRestoredTrack(s9Restored, 'en')
+      expect(
+        s9Cues.some((c) => /You kidding me\?/i.test(c.text)),
+      ).toBe(true)
+      expect(
+        s9Cues.some((c) => c.text.trim() === 'Me?'),
+      ).toBe(false)
+
+      // 2. timedtext-mlp-s5-e22 @ 151s: previously "What's going on?" | "Here?"
+      const s5e22 = (await import('./assets/timedtext-mlp-s5-e22.json'))
+        .default as GetTimedtextResp
+      const s5Tokens = splitBlockTokensToWords(
+        convertYoutubeToStandardFormat(s5e22),
+      ).filter((t) => t.start >= 130 && t.start <= 180)
+      let s5Restored = s5Tokens
+      for await (const processed of restorePunctuation(s5Tokens)) {
+        s5Restored = processed
+      }
+      const s5Cues = segmentRestoredTrack(s5Restored, 'en')
+      expect(
+        s5Cues.some((c) => /What's going on here\?/i.test(c.text)),
+      ).toBe(true)
+      expect(
+        s5Cues.some((c) => c.text.trim() === 'Here?'),
+      ).toBe(false)
+
+      // 3. timedtext-mlp-s8-e8 @ 872s: previously "...on your" | "own."
+      const s8e8 = (await import('./assets/timedtext-mlp-s8-e8.json'))
+        .default as GetTimedtextResp
+      const s8Tokens = splitBlockTokensToWords(
+        convertYoutubeToStandardFormat(s8e8),
+      ).filter((t) => t.start >= 850 && t.start <= 900)
+      let s8Restored = s8Tokens
+      for await (const processed of restorePunctuation(s8Tokens)) {
+        s8Restored = processed
+      }
+      const s8Cues = segmentRestoredTrack(s8Restored, 'en')
+      expect(
+        s8Cues.some((c) => /looking for it on your own\./i.test(c.text)),
+      ).toBe(true)
+      expect(
+        s8Cues.some((c) => c.text.trim().toLowerCase() === 'own.'),
+      ).toBe(false)
     })
   })
 })

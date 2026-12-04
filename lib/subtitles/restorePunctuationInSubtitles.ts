@@ -20,7 +20,8 @@ import {
 } from './subtitle-utils'
 
 const SPAN_CONTEXT_TOKENS = 12
-const SPEAKER_PREFIX_RE = /^(>>\s+)/
+const SPEAKER_PREFIX_RE = /^(>>\s*)/
+const WRAP_QUOTE_RE = /^["'“”‘’()—–-]+|["'“”‘’()—–-]+$/g
 const JA_SPEAKER_PREFIX_RE = /^((?:>>|＞＞)\s*)/
 const JA_TRAIL_PUNCT_RE = /[。、，？！?!]+$/
 const JA_PURE_PUNCT_RE = /^[。、，？！.,?!;；：:…・]+$/
@@ -103,6 +104,9 @@ function buildModelInputs(
     if (!cleaned) {
       continue
     }
+    const modelText = isCensor
+      ? cleaned
+      : cleaned.replace(WRAP_QUOTE_RE, '').trim() || cleaned
     entries.push({
       origIdx: i,
       speakerPrefix,
@@ -110,7 +114,7 @@ function buildModelInputs(
       rawClean: cleaned,
       token: {
         ...original,
-        text: cleaned,
+        text: modelText,
         isCensor,
         followedByStage: false,
       },

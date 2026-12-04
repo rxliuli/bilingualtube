@@ -7,11 +7,17 @@ import {
   JA_PUNCT_MODEL_VERSION,
   JaPunctuationModel,
 } from './jaPunctuationModel'
-import type { PauseInputToken, TimedToken } from './PunctuationRestorationModel'
+import {
+  PAUSE_MASK,
+  type PauseInputToken,
+  type TimedToken,
+} from './PunctuationRestorationModel'
 import { segmentRestoredTrack } from './dpSegmenter'
 import { segmentJapaneseWithDP } from './dpSegmenterJa'
 import { restorePunctuation } from './restorePunctuationInSubtitles'
+import { convertYoutubeToStandardFormat } from './subtitle-utils'
 import { UnigramTokenizer } from './unigramTokenizer'
+import type { GetTimedtextResp } from './youtube-types'
 
 const JA_VOCAB_PATH = '/ja-punct/vocab.tsv' satisfies PublicPath
 const JA_MODEL_PATH = '/ja-punct/model.int8.onnx' satisfies PublicPath
@@ -231,5 +237,254 @@ describe('JaPunctuationModel & Japanese 1D DP', () => {
     }
     expect(out).toEqual(punctuated)
     expect(out.every((t) => t.punctProbs === undefined)).toBe(true)
+  })
+
+  it('fixes Meohr67yfNk@62.9-77s real json3 1000ms hangover ("祝福の斧が燃えてるんだよ。") without orphan よ。', async () => {
+    const resp: GetTimedtextResp = {
+      events: [
+        {
+          tStartMs: 62880,
+          dDurationMs: 4721,
+          segs: [
+            { utf8: '燃え' },
+            { utf8: 'てる', tOffsetMs: 401 },
+            { utf8: 'ん', tOffsetMs: 840 },
+            { utf8: 'だ', tOffsetMs: 961 },
+          ],
+        },
+        {
+          tStartMs: 65160,
+          dDurationMs: 8881,
+          segs: [{ utf8: 'よ' }, { utf8: '祝福', tOffsetMs: 1000 }],
+        },
+        {
+          tStartMs: 67600,
+          dDurationMs: 6440,
+          segs: [
+            { utf8: 'の' },
+            { utf8: '斧', tOffsetMs: 1000 },
+            { utf8: 'が', tOffsetMs: 1760 },
+            { utf8: '燃え', tOffsetMs: 2760 },
+            { utf8: 'てる', tOffsetMs: 3199 },
+            { utf8: 'ん', tOffsetMs: 3800 },
+            { utf8: 'だ', tOffsetMs: 4159 },
+          ],
+        },
+        {
+          tStartMs: 75920,
+          dDurationMs: 5559,
+          segs: [
+            { utf8: 'よ' },
+            { utf8: 'いや', tOffsetMs: 1000 },
+            { utf8: 'マジ', tOffsetMs: 1640 },
+            { utf8: 'で', tOffsetMs: 1960 },
+            { utf8: '早く', tOffsetMs: 2120 },
+            { utf8: 'し', tOffsetMs: 2600 },
+            { utf8: 'たい', tOffsetMs: 2680 },
+          ],
+        },
+      ],
+    }
+
+    const tokens = convertYoutubeToStandardFormat(resp)
+    const driftedYo = tokens.find((t) => t.text === 'よ' && t.start > 75)
+    expect(driftedYo?.hangoverLen).toBe(1)
+
+    // Pre-ONNX P0-a: fake 4.05s silence before drifted `よ` must be masked (PAUSE_MASK=0)
+    const buckets = computeJaPauseBuckets(tokens)
+    const daBeforeYoIdx = tokens.findIndex((t) => t.text === 'だ' && t.start > 70)
+    expect(buckets[daBeforeYoIdx]).toBe(PAUSE_MASK)
+
+    let restored: TimedToken[] = []
+    for await (const update of restorePunctuation(tokens, undefined, 'ja')) {
+      restored = update
+    }
+    const cues = segmentRestoredTrack(restored, 'ja')
+    const texts = cues.map((c) => c.text)
+    expect(texts).toContain('祝福の斧が燃えてるんだよ。')
+    expect(texts.some((t) => t === 'よ。' || t === 'よ')).toBe(false)
+
+    // UX refinement: re-anchored cue keeps comfortable ~450ms hold after `よ` (~72.4s),
+    // neither stretching to the drifted 76.9s nor prematurely crushing below 72.3s.
+    const axeCue = cues.find((c) => c.text === '祝福の斧が燃えてるんだよ。')!
+    expect(axeCue.start).toBeCloseTo(66.16, 1)
+    expect(axeCue.end).toBeGreaterThan(72.3)
+    expect(axeCue.end).toBeLessThan(73.0)
+  })
+
+  it('prevents Layer B fake period on Meohr67yfNk@843s real json3 ("焦んなよ。")', async () => {
+    const resp: GetTimedtextResp = {
+      events: [
+        {
+          tStartMs: 842680,
+          dDurationMs: 3760,
+          segs: [
+            { utf8: 'くう' },
+            { utf8: '焦ん', tOffsetMs: 1000 },
+            { utf8: 'な', tOffsetMs: 1519 },
+          ],
+        },
+        {
+          tStartMs: 850199,
+          dDurationMs: 8440,
+          segs: [
+            { utf8: 'よ' },
+            { utf8: '行く', tOffsetMs: 1000 },
+            { utf8: 'よ', tOffsetMs: 1361 },
+          ],
+        },
+      ],
+    }
+
+    const tokens = convertYoutubeToStandardFormat(resp)
+    expect(tokens.find((t) => t.text === 'よ' && t.start > 850)?.hangoverLen).toBe(1)
+
+    let restored: TimedToken[] = []
+    for await (const update of restorePunctuation(tokens, undefined, 'ja')) {
+      restored = update
+    }
+    const cues = segmentRestoredTrack(restored, 'ja')
+    const texts = cues.map((c) => c.text)
+    expect(texts.some((t) => t.includes('焦んなよ'))).toBe(true)
+    expect(texts.some((t) => t.includes('焦んな。'))).toBe(false)
+    expect(texts.some((t) => t === 'よ。')).toBe(false)
+  })
+
+  it('keeps Meohr67yfNk@159.7s raw json3 "やりたい" intact across raw 1.64s 1000ms-drift gap', async () => {
+    const resp: GetTimedtextResp = {
+      events: [
+        {
+          tStartMs: 159720,
+          dDurationMs: 8239,
+          segs: [
+            { utf8: 'そう' },
+            { utf8: '明日', tOffsetMs: 1000 },
+            { utf8: 'も', tOffsetMs: 1320 },
+            { utf8: 'やる', tOffsetMs: 1400 },
+            { utf8: 'の', tOffsetMs: 1599 },
+            { utf8: 'え', tOffsetMs: 1879 },
+            { utf8: 'やり', tOffsetMs: 2159 },
+          ],
+        },
+        {
+          tStartMs: 163520,
+          dDurationMs: 8080,
+          segs: [
+            { utf8: 'たい' },
+            { utf8: 'え', tOffsetMs: 1000 },
+            { utf8: 'もう', tOffsetMs: 1881 },
+            { utf8: 'やり', tOffsetMs: 2000 },
+            { utf8: 'たい', tOffsetMs: 2201 },
+          ],
+        },
+      ],
+    }
+
+    const tokens = convertYoutubeToStandardFormat(resp)
+    expect(tokens.find((t) => t.text === 'たい' && t.start === 163.52)?.hangoverLen).toBe(1)
+
+    let restored: TimedToken[] = []
+    for await (const update of restorePunctuation(tokens, undefined, 'ja')) {
+      restored = update
+    }
+    const cues = segmentRestoredTrack(restored, 'ja')
+    expect(cues.some((c) => c.text.includes('やりたい'))).toBe(true)
+    expect(cues.some((c) => c.text.endsWith('やり'))).toBe(false)
+    expect(cues.some((c) => c.text.startsWith('たい'))).toBe(false)
+  })
+
+  it('re-anchors 2-seg hangover ("んです。") on VFU8TIxBjFs@2330s real json3', async () => {
+    const resp: GetTimedtextResp = {
+      events: [
+        {
+          tStartMs: 2329240,
+          dDurationMs: 9440,
+          segs: [
+            { utf8: 'ね' },
+            { utf8: 'ま', tOffsetMs: 1000 },
+            { utf8: 'ゲーム', tOffsetMs: 1079 },
+            { utf8: 'システム', tOffsetMs: 1359 },
+            { utf8: 'を', tOffsetMs: 1839 },
+            { utf8: '毎回', tOffsetMs: 2040 },
+            { utf8: '毎回', tOffsetMs: 2720 },
+            { utf8: '作ん', tOffsetMs: 3040 },
+            { utf8: 'ない', tOffsetMs: 3359 },
+            { utf8: 'と', tOffsetMs: 3520 },
+          ],
+        },
+        {
+          tStartMs: 2332880,
+          dDurationMs: 5800,
+          segs: [
+            { utf8: 'いけ' },
+            { utf8: 'ない', tOffsetMs: 160 },
+            { utf8: 'から', tOffsetMs: 479 },
+            { utf8: 'もう', tOffsetMs: 1479 },
+            { utf8: '疲れ', tOffsetMs: 2120 },
+            { utf8: 'た', tOffsetMs: 2439 },
+            { utf8: 'みたい', tOffsetMs: 2560 },
+            { utf8: 'な', tOffsetMs: 2800 },
+          ],
+        },
+        {
+          tStartMs: 2342200,
+          dDurationMs: 6040,
+          segs: [
+            { utf8: 'ん' },
+            { utf8: 'です', tOffsetMs: 320 },
+            { utf8: 'ゲーム', tOffsetMs: 1320 },
+            { utf8: 'システム', tOffsetMs: 1639 },
+            { utf8: 'ばっかり', tOffsetMs: 2040 },
+          ],
+        },
+      ],
+    }
+
+    const tokens = convertYoutubeToStandardFormat(resp)
+    expect(tokens.find((t) => t.text === 'ん' && t.start === 2342.2)?.hangoverLen).toBe(2)
+
+    let restored: TimedToken[] = []
+    for await (const update of restorePunctuation(tokens, undefined, 'ja')) {
+      restored = update
+    }
+    const cues = segmentRestoredTrack(restored, 'ja')
+    expect(cues.some((c) => c.text.includes('疲れたみたいなんです'))).toBe(true)
+    expect(cues.some((c) => c.text === 'んです。' || c.text === 'です。')).toBe(false)
+  })
+
+  it('enforces P0-b pNone<0.85 silence gate and re-anchors sokuon ("言ってなかったっけ？") in DP', () => {
+    // 1. P0-b: Non-hangover 2.5s silence with pNone=0.96 stays merged; low pNone still splits.
+    const gatedTokens: TimedToken[] = [
+      { start: 0.0, end: 0.4, text: '今日', punctProbs: [0.99, 0.01, 0, 0] },
+      { start: 0.4, end: 0.6, text: 'は', punctProbs: [0.96, 0.03, 0.01, 0] },
+      { start: 3.1, end: 3.6, text: '晴れ', punctProbs: [0.99, 0.01, 0, 0] },
+      { start: 3.6, end: 4.0, text: 'です', punctProbs: [0.05, 0.05, 0.88, 0.02] },
+      { start: 6.5, end: 7.0, text: '明日', punctProbs: [0.99, 0.01, 0, 0] },
+      { start: 7.0, end: 7.2, text: 'も', punctProbs: [0.99, 0.01, 0, 0] },
+      { start: 7.2, end: 7.6, text: '晴れ', punctProbs: [0.99, 0.01, 0, 0] },
+      { start: 7.6, end: 8.0, text: 'です', punctProbs: [0.04, 0.04, 0.9, 0.02] },
+    ]
+    const gatedCues = segmentJapaneseWithDP(gatedTokens)
+    expect(gatedCues.map((c) => c.text)).toEqual([
+      '今日は晴れです。',
+      '明日も晴れです。',
+    ])
+
+    // 2. Sokuon `っ` before 9.6s 1000ms-hangover `け？` must re-anchor instead of splitting after `っ`
+    const sokuonTokens: TimedToken[] = [
+      { start: 4539.8, end: 4541.72, text: '言って', punctProbs: [0.99, 0.01, 0, 0] },
+      { start: 4541.72, end: 4542.2, text: 'なかったっ', punctProbs: [0.993, 0.005, 0.001, 0.001] },
+      {
+        start: 4551.8,
+        end: 4552.8,
+        text: 'け',
+        hangoverLen: 1,
+        punctProbs: [0.02, 0.01, 0.07, 0.9],
+      },
+      { start: 4552.8, end: 4553.4, text: 'そう', punctProbs: [0.05, 0.05, 0.88, 0.02] },
+    ]
+    const sokuonCues = segmentJapaneseWithDP(sokuonTokens)
+    expect(sokuonCues[0]!.text).toBe('言ってなかったっけ？')
+    expect(sokuonCues[0]!.end).toBeLessThan(4544.0)
   })
 })

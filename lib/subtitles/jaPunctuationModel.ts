@@ -152,6 +152,12 @@ export function computeJaPauseBuckets(tokens: PauseInputToken[]): number[] {
     }
     const isC = Boolean(cur.isCensor) || isCensorToken(cur.text)
     const p = estimateJaTrailingPause(cur.start, next.start, cur.text, isC)
+    // P0-a: Mask fake silence at suspected YouTube ASR streaming-hangover boundaries
+    // so the neural model is not poisoned by a drifted tail morpheme.
+    if ((next.hangoverLen ?? 0) > 0 && p >= 0.95) {
+      buckets[i] = PAUSE_MASK
+      continue
+    }
     buckets[i] = pauseSecondsToBucket(p)
   }
   return buckets

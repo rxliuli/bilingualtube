@@ -21,6 +21,12 @@ export interface TimedToken {
   speakerPrefix?: string
   /** Whether the token is YouTube's censored profanity placeholder (`[ __ ]`). */
   isCensor?: boolean
+  /**
+   * Suspected YouTube ASR tail-word hangover length (`1` or `2` tokens pushed
+   * across a silence onto `seg[0]` of the next event with `tOffsetMs ≈ 1000ms`
+   * or as a 1-seg standalone hangover event).
+   */
+  hangoverLen?: 0 | 1 | 2
 }
 
 export interface AnnotatedToken extends TimedToken {
@@ -48,6 +54,7 @@ const PAUSE_EDGES_SEC = [0.12, 0.28, 0.55, 0.95, 1.6] as const
 const EST_SECONDS_PER_CHAR = 0.05
 const MAX_EST_CHARS = 12
 const CENSOR_EST_CHARS = 4
+export const HANGOVER_PAUSE_MASK_MIN_SEC = 0.95
 
 const SPEAKER_PREFIX_RE = /^(?:(?:>>|＞＞)\s*)/
 const CENSOR_TOKEN_RE = /^\[\s*_+\s*\]$/u
@@ -77,6 +84,13 @@ function countSpokenChars(word: string, isCensor: boolean): number {
   return Math.min(Math.max(n, 1), MAX_EST_CHARS)
 }
 
+export function estimateWordSpokenDuration(
+  word: string,
+  isCensor = false,
+): number {
+  return countSpokenChars(word, isCensor) * EST_SECONDS_PER_CHAR
+}
+
 export function estimateWordTrailingPause(
   startSec: number,
   nextStartSec: number | undefined,
@@ -87,7 +101,7 @@ export function estimateWordTrailingPause(
     return 0
   }
   const onsetSpan = Math.max(0, nextStartSec - startSec)
-  const spoken = countSpokenChars(word, isCensor) * EST_SECONDS_PER_CHAR
+  const spoken = estimateWordSpokenDuration(word, isCensor)
   return Math.max(0, onsetSpan - spoken)
 }
 
@@ -116,6 +130,10 @@ export function computeWordPauseBuckets(tokens: PauseInputToken[]): number[] {
     }
     const isC = Boolean(cur.isCensor) || isCensorToken(cur.text)
     const p = estimateWordTrailingPause(cur.start, next.start, cur.text, isC)
+    if ((next.hangoverLen ?? 0) > 0 && p >= HANGOVER_PAUSE_MASK_MIN_SEC) {
+      buckets[i] = PAUSE_MASK
+      continue
+    }
     buckets[i] = pauseSecondsToBucket(p)
   }
   return buckets
@@ -393,24 +411,44 @@ export class PunctuationRestorationModel {
   }
 }
 
-const STANDALONE_I_RE = /^i(?:'(?:m|ll|ve|d))?$/
+const STANDALONE_I_RE = /^(['"“‘(\[]*)i(?:'(?:m|ll|ve|d|ma|mma))?(['"”’)\]]*)$/
+const LEADING_QUOTE_RE = /^["'“”‘’(\[{—–-]*/
+const UNICODE_LETTER_RE = /\p{L}/u
 
 export function formatEnglishWordCase(
   rawWord: string,
   sentenceStart: boolean,
   isCensor: boolean,
 ): string {
-  if (isCensor) {
+  if (isCensor || !rawWord) {
     return rawWord
   }
-  if (STANDALONE_I_RE.test(rawWord)) {
-    return 'I' + rawWord.slice(1)
+  const standaloneI = STANDALONE_I_RE.exec(rawWord)
+  if (standaloneI) {
+    const preLen = standaloneI[1]!.length
+    return rawWord.slice(0, preLen) + 'I' + rawWord.slice(preLen + 1)
   }
-  if (sentenceStart && rawWord) {
-    for (let i = 0; i < rawWord.length; i++) {
-      const ch = rawWord[i]!
-      if (/[a-zA-Z]/.test(ch)) {
-        return rawWord.slice(0, i) + ch.toUpperCase() + rawWord.slice(i + 1)
+  if (sentenceStart) {
+    const leadLen = LEADING_QUOTE_RE.exec(rawWord)?.[0].length ?? 0
+    if (leadLen < rawWord.length) {
+      const ch = rawWord[leadLen]!
+      if (UNICODE_LETTER_RE.test(ch)) {
+        // Preserve camelCase brands like `iPhone` / `eBay` at sentence start
+        const nextCh = rawWord[leadLen + 1]
+        if (
+          nextCh &&
+          ch === ch.toLowerCase() &&
+          ch !== ch.toUpperCase() &&
+          nextCh === nextCh.toUpperCase() &&
+          nextCh !== nextCh.toLowerCase()
+        ) {
+          return rawWord
+        }
+        return (
+          rawWord.slice(0, leadLen) +
+          ch.toUpperCase() +
+          rawWord.slice(leadLen + 1)
+        )
       }
     }
   }

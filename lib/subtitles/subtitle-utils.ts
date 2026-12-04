@@ -17,6 +17,33 @@ export function convertYoutubeToStandardFormat(
   return events
     .flatMap((event, i) => {
       const segs = event.segs ?? []
+      const prevSegs = i > 0 ? (events[i - 1]?.segs ?? []) : []
+      let seg0HangoverLen: 0 | 1 | 2 = 0
+      if (i > 0 && segs.length > 0) {
+        const seg0Text = segs[0]!.utf8.replaceAll('\n', ' ').trim()
+        if (!isStageTagToken(seg0Text)) {
+          const off0 = segs[0]!.tOffsetMs ?? 0
+          if (segs.length >= 2) {
+            const off1 = segs[1]!.tOffsetMs ?? 0
+            const dt1 = off1 - off0
+            if (dt1 >= 990 && dt1 <= 1085) {
+              seg0HangoverLen = 1
+            } else if (segs.length >= 3 && dt1 <= 600) {
+              const off2 = segs[2]!.tOffsetMs ?? 0
+              const dt2 = off2 - off1
+              if (dt2 >= 990 && dt2 <= 1085) {
+                seg0HangoverLen = 2
+              }
+            }
+          } else if (
+            segs.length === 1 &&
+            prevSegs.length >= 2 &&
+            (!/\s/.test(seg0Text) || isCensorToken(seg0Text))
+          ) {
+            seg0HangoverLen = 1
+          }
+        }
+      }
       return segs.map((seg, k) => {
         const start = event.tStartMs + (seg.tOffsetMs ?? 0)
         const nextSeg = segs[k + 1]
@@ -36,6 +63,9 @@ export function convertYoutubeToStandardFormat(
           start: start / 1000,
           end: end / 1000,
           text: seg.utf8.replaceAll('\n', ' ').trim(),
+          ...(k === 0 && seg0HangoverLen > 0
+            ? { hangoverLen: seg0HangoverLen }
+            : {}),
         } satisfies TimedToken
       })
     })
@@ -758,7 +788,8 @@ function interpolateTokenParts(
   if (parts.length <= 1) {
     return [token]
   }
-  const duration = token.end - token.start
+  const clampedEnd = Math.max(token.start, token.end)
+  const duration = clampedEnd - token.start
   const totalChars = parts.reduce((sum, p) => sum + p.length, 0)
   const out: TimedToken[] = []
   let offset = 0
@@ -772,7 +803,7 @@ function interpolateTokenParts(
     offset += part.length
     const end =
       i === parts.length - 1 || totalChars === 0
-        ? token.end
+        ? clampedEnd
         : token.start + (duration * offset) / totalChars
     out.push({ start, end, text: part })
   }

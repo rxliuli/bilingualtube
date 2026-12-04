@@ -162,6 +162,7 @@ interface JaSpeechEntry {
   seg: string
   speakerPrefix: string
   isCensor: boolean
+  hangoverLen: number
   probs: PunctProbs
 }
 
@@ -171,6 +172,84 @@ function segmentJaSpeechChunkDP(
 ): TimedToken[] {
   const n = chunk.length
   if (n === 0) return []
+
+  // P0-a: Post-ONNX / pre-DP timestamp re-anchoring for YouTube ASR streaming-hangover tails.
+  // Pulls 1- or 2-seg drifted tails back right after `chunk[i]` when the model is confident
+  // no sentence break occurred (`pNone >= 0.80` and `pTerm < 0.25`), moving the real silence
+  // after the drifted tail while preserving comfortable cue-end display duration.
+  let idx = 0
+  while (idx < n - 1) {
+    const cur = chunk[idx]!
+    const nxt = chunk[idx + 1]!
+    const hlen = nxt.hangoverLen
+    if (hlen > 0) {
+      const spokenCur = estimateJaSpokenDuration(cur.seg, cur.isCensor)
+      let estP = estimateJaTrailingPause(
+        cur.start,
+        nxt.start,
+        cur.seg,
+        cur.isCensor,
+      )
+      if (estP < 0.95 && UNBREAKABLE_CJK_END_RE.test(cur.rawClean)) {
+        estP = Math.max(0, nxt.start - cur.start - spokenCur)
+      }
+      const pNone = cur.probs[0]
+      const pTerm = cur.probs[2] + cur.probs[3]
+      if (estP >= 0.95 && pNone >= 0.8 && pTerm < 0.25) {
+        let reanchored2 = false
+        if (hlen === 2 && idx + 2 < n) {
+          const mid = chunk[idx + 2]!
+          const pTermMid = nxt.probs[2] + nxt.probs[3]
+          if (pTermMid < 0.45) {
+            const relDt = Math.max(0.05, mid.start - nxt.start)
+            const hasAfter = idx + 3 < n
+            const nextBound = hasAfter ? chunk[idx + 3]!.start : mid.end
+            const newS1 = cur.start + spokenCur + 0.08
+            if (newS1 < nxt.start && newS1 + relDt + 0.05 < nextBound) {
+              const newS2 = newS1 + relDt
+              const origEnd2 = mid.end
+              cur.end = Math.min(cur.end, newS1)
+              nxt.start = newS1
+              nxt.end = newS2
+              mid.start = newS2
+              if (hasAfter) {
+                mid.end = Math.min(origEnd2, nextBound)
+              } else {
+                const spoken2 = estimateJaSpokenDuration(mid.seg, mid.isCensor)
+                mid.end = Math.min(
+                  origEnd2,
+                  newS2 + Math.max(0.45, spoken2 + 0.2),
+                )
+              }
+              reanchored2 = true
+              idx += 2
+              continue
+            }
+          }
+        }
+        if (!reanchored2) {
+          const hasAfter = idx + 2 < n
+          const nextBound = hasAfter ? chunk[idx + 2]!.start : nxt.end
+          const newS = cur.start + spokenCur + 0.08
+          if (newS < nxt.start && newS + 0.05 < nextBound) {
+            const origEnd = nxt.end
+            cur.end = Math.min(cur.end, newS)
+            nxt.start = newS
+            if (hasAfter) {
+              nxt.end = Math.min(origEnd, nextBound)
+            } else {
+              const spokenNxt = estimateJaSpokenDuration(nxt.seg, nxt.isCensor)
+              nxt.end = Math.min(
+                origEnd,
+                newS + Math.max(0.45, spokenNxt + 0.2),
+              )
+            }
+          }
+        }
+      }
+    }
+    idx++
+  }
 
   const prefixChars = new Int32Array(n + 1)
   for (let i = 0; i < n; i++) {
@@ -200,7 +279,9 @@ function segmentJaSpeechChunkDP(
     }
     const gap = estPauses[i]!
     if (gap >= cfg.hardSilenceSec) {
-      pen += cfg.internalSilenceWeight * (gap - cfg.hardSilenceSec + 0.5)
+      if (pNone < 0.85) {
+        pen += cfg.internalSilenceWeight * (gap - cfg.hardSilenceSec + 0.5)
+      }
     } else if (
       gap >= cfg.softSilenceSec &&
       (pNone < 0.85 || pTerm >= 0.15 || pComma >= 0.15)
@@ -251,7 +332,9 @@ function segmentJaSpeechChunkDP(
     const gap = estPauses[b]!
     let pauseAdj = 0
     if (gap >= cfg.pauseBonusLongSec) {
-      pauseAdj = -2.2 - 1.2 * Math.min(gap - cfg.pauseBonusLongSec, 3.0)
+      if (pNone < 0.85) {
+        pauseAdj = -2.2 - 1.2 * Math.min(gap - cfg.pauseBonusLongSec, 3.0)
+      }
     } else if (gap >= cfg.pauseBonusMediumSec && pNone < 0.9) {
       pauseAdj = -1.1 * (gap - cfg.pauseBonusMediumSec)
     } else if (gap < 0.08 && pTerm < 0.5) {
@@ -471,6 +554,7 @@ export function segmentJapaneseWithDP(
       seg: rawClean,
       speakerPrefix: spPrefix,
       isCensor: isC,
+      hangoverLen: tok.hangoverLen ?? 0,
       probs,
     })
   }
