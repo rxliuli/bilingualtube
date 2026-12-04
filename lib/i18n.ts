@@ -12,12 +12,12 @@ import { getUILanguage } from '@/lib/translate/lang'
 export const UI_LANGUAGES = [
   'en',
   'ja',
-  'zh_CN',
   'ko',
-  'zh_TW',
+  'pt_BR',
   'ru',
   'vi',
-  'pt_BR',
+  'zh_CN',
+  'zh_TW',
 ] as const
 
 export type UiLanguage = (typeof UI_LANGUAGES)[number]
@@ -28,6 +28,7 @@ export type UiLanguageSetting = 'auto' | UiLanguage
 
 // Each language is named in itself (endonym) so a user can always find their
 // own language regardless of which locale the UI is currently showing.
+// Sorted alphabetically by ISO locale code.
 export const UI_LANGUAGE_OPTIONS: readonly {
   value: UiLanguage
   label: string
@@ -35,12 +36,12 @@ export const UI_LANGUAGE_OPTIONS: readonly {
 }[] = [
   { value: 'en', label: 'English', lang: 'en' },
   { value: 'ja', label: '日本語', lang: 'ja' },
-  { value: 'zh_CN', label: '简体中文', lang: 'zh-CN' },
   { value: 'ko', label: '한국어', lang: 'ko' },
-  { value: 'zh_TW', label: '繁體中文', lang: 'zh-TW' },
+  { value: 'pt_BR', label: 'Português (Brasil)', lang: 'pt-BR' },
   { value: 'ru', label: 'Русский', lang: 'ru' },
   { value: 'vi', label: 'Tiếng Việt', lang: 'vi' },
-  { value: 'pt_BR', label: 'Português (Brasil)', lang: 'pt-BR' },
+  { value: 'zh_CN', label: '简体中文', lang: 'zh-CN' },
+  { value: 'zh_TW', label: '繁體中文', lang: 'zh-TW' },
 ]
 
 type NestedMessages = {

@@ -157,8 +157,9 @@ describe('default target language and localized language options', () => {
 describe('runtime uiLanguage override', () => {
   afterEach(() => setUiLanguage('auto'))
 
-  it('exposes options for every supported UI language', () => {
+  it('exposes options for every supported UI language in ISO code order', () => {
     expect(UI_LANGUAGE_OPTIONS.map((o) => o.value)).toEqual([...UI_LANGUAGES])
+    expect([...UI_LANGUAGES]).toEqual([...EXPECTED_LOCALES])
     expect(isUiLanguageSetting('auto')).toBe(true)
     expect(isUiLanguageSetting('ja')).toBe(true)
     expect(isUiLanguageSetting('zh_CN')).toBe(true)
