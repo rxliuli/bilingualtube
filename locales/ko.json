@@ -33,6 +33,8 @@
     "errorLoadingSettings": "설정 불러오기 오류: {message}",
     "failedToSaveSettings": "설정을 저장하지 못했습니다",
     "subtitleDisplay": "자막 표시 방식",
+    "uiLanguage": "표시 언어",
+    "uiLanguageAuto": "브라우저 설정 따르기",
     "displayModes": {
       "bilingual": "원문 + 번역",
       "translationOnly": "번역만 표시"

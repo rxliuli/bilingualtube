@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { browser } from 'wxt/browser'
-import { i18n } from '#i18n'
+import { useUiLanguage } from '@/hooks/use-ui-language'
+import { documentLanguage, t } from '@/lib/i18n'
 import {
   ArrowLeft,
   Check,
@@ -50,6 +51,7 @@ async function fetchActiveTabReportContext(): Promise<SubtitleReportContext | nu
 }
 
 export function App() {
+  const uiLanguage = useUiLanguage()
   const [enabled, setEnabledState] = useState(true)
   const [targetLanguage, setTargetLanguageState] = useState<ToLang>(() =>
     getDefaultTargetLanguage(),
@@ -64,7 +66,10 @@ export function App() {
   const [editedText, setEditedText] = useState('')
   const [note, setNote] = useState('')
   const [copied, setCopied] = useState(false)
-  const languageOptions = useMemo(() => getLocalizedLanguageOptions(), [])
+  const languageOptions = useMemo(
+    () => getLocalizedLanguageOptions(documentLanguage()),
+    [uiLanguage],
+  )
 
   useEffect(() => {
     let active = true
@@ -86,7 +91,7 @@ export function App() {
         }
       } catch {
         if (active) {
-          setError(i18n.t('popup.errors.loadSettings'))
+          setError(t('popup.errors.loadSettings'))
         }
       }
     }
@@ -110,7 +115,7 @@ export function App() {
       await setEnabled(nextEnabled)
       setEnabledState(nextEnabled)
     } catch {
-      setError(i18n.t('popup.errors.saveChange'))
+      setError(t('popup.errors.saveChange'))
     } finally {
       setSaving(false)
     }
@@ -123,7 +128,7 @@ export function App() {
       await setTargetLanguage(nextLanguage)
       setTargetLanguageState(nextLanguage)
     } catch {
-      setError(i18n.t('popup.errors.saveLanguage'))
+      setError(t('popup.errors.saveLanguage'))
     } finally {
       setSaving(false)
     }
@@ -134,7 +139,7 @@ export function App() {
       await browser.runtime.openOptionsPage()
       window.close()
     } catch {
-      setError(i18n.t('popup.errors.openSettings'))
+      setError(t('popup.errors.openSettings'))
     }
   }
 
@@ -155,7 +160,7 @@ export function App() {
       setCopied(true)
       setTimeout(() => setCopied(false), 2000)
     } catch {
-      setError(i18n.t('popup.errors.copyClipboard'))
+      setError(t('popup.errors.copyClipboard'))
     }
   }
 
@@ -166,7 +171,7 @@ export function App() {
       await browser.tabs.create({ url })
       window.close()
     } catch {
-      setError(i18n.t('popup.errors.openGitHub'))
+      setError(t('popup.errors.openGitHub'))
     }
   }
 
@@ -179,14 +184,14 @@ export function App() {
               variant="ghost"
               size="icon-sm"
               type="button"
-              aria-label={i18n.t('popup.report.back')}
+              aria-label={t('popup.report.back')}
               onClick={() => setReportOpen(false)}
             >
               <ArrowLeft className="size-4" aria-hidden="true" />
             </Button>
             <div>
               <h1 className="text-sm font-semibold tracking-tight">
-                {i18n.t('popup.report.title')}
+                {t('popup.report.title')}
               </h1>
               <p className="text-xs text-muted-foreground">
                 {reportContext.videoId} @{' '}
@@ -203,7 +208,7 @@ export function App() {
               htmlFor="report-edited-text"
               className="block text-xs leading-relaxed font-normal text-muted-foreground"
             >
-              {i18n.t('popup.report.capturedLabel')}
+              {t('popup.report.capturedLabel')}
             </Label>
             <textarea
               id="report-edited-text"
@@ -219,12 +224,12 @@ export function App() {
               htmlFor="report-note"
               className="block text-xs font-normal text-muted-foreground"
             >
-              {i18n.t('popup.report.noteLabel')}
+              {t('popup.report.noteLabel')}
             </Label>
             <Input
               id="report-note"
               type="text"
-              placeholder={i18n.t('popup.report.notePlaceholder')}
+              placeholder={t('popup.report.notePlaceholder')}
               value={note}
               onChange={(e) => setNote(e.currentTarget.value)}
               className="h-8 text-xs"
@@ -242,7 +247,7 @@ export function App() {
               }}
             >
               <ExternalLink className="size-3.5" aria-hidden="true" />
-              {i18n.t('popup.report.submitGitHub')}
+              {t('popup.report.submitGitHub')}
             </Button>
             <Button
               type="button"
@@ -256,12 +261,12 @@ export function App() {
               {copied ? (
                 <>
                   <Check className="size-3.5" aria-hidden="true" />
-                  {i18n.t('popup.report.copied')}
+                  {t('popup.report.copied')}
                 </>
               ) : (
                 <>
                   <Copy className="size-3.5" aria-hidden="true" />
-                  {i18n.t('popup.report.copyJsonl')}
+                  {t('popup.report.copyJsonl')}
                 </>
               )}
             </Button>
@@ -297,8 +302,8 @@ export function App() {
           variant="ghost"
           size="icon-sm"
           type="button"
-          aria-label={i18n.t('common.settings')}
-          title={i18n.t('common.settings')}
+          aria-label={t('common.settings')}
+          title={t('common.settings')}
           onClick={() => {
             void openSettings()
           }}
@@ -310,7 +315,7 @@ export function App() {
       <div className="space-y-4 border-t pt-4">
         <div className="flex items-center justify-between gap-4">
           <Label htmlFor="bilingual-enabled" className="cursor-pointer">
-            {i18n.t('popup.enableSubtitles')}
+            {t('popup.enableSubtitles')}
           </Label>
           <Switch
             id="bilingual-enabled"
@@ -324,7 +329,7 @@ export function App() {
 
         <div className="space-y-2 [&_[data-slot=native-select-wrapper]]:w-full">
           <Label htmlFor="target-language">
-            {i18n.t('common.targetLanguage')}
+            {t('common.targetLanguage')}
           </Label>
           <NativeSelect
             id="target-language"
@@ -353,7 +358,7 @@ export function App() {
             >
               <span className="inline-flex items-center gap-1.5">
                 <Flag className="size-3.5" aria-hidden="true" />
-                {i18n.t('popup.reportIssueButton')}
+                {t('popup.reportIssueButton')}
               </span>
               <span className="text-muted-foreground">
                 {formatTimestamp(reportContext.windowStartSec)}

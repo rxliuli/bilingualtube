@@ -1,4 +1,5 @@
 import type { OptionalKeysOf } from 'type-fest'
+import type { UiLanguageSetting } from './i18n'
 import { DefaultLLMPrompt } from './translate/openai'
 import { getDefaultTargetLanguage, type ToLang } from './translate/lang'
 
@@ -6,6 +7,7 @@ export type DisplayMode = 'bilingual' | 'translation-only'
 
 export interface Settings {
   to?: ToLang
+  uiLanguage?: UiLanguageSetting
   engine?: 'microsoft' | 'google' | 'openai' | 'imp'
   displayMode?: DisplayMode
   enabled?: boolean
@@ -24,6 +26,7 @@ export interface Settings {
 export function getDefaultSettings(): Pick<Settings, OptionalKeysOf<Settings>> {
   return {
     to: getDefaultTargetLanguage(),
+    uiLanguage: 'auto',
     engine: 'google',
     displayMode: 'bilingual',
     enabled: true,

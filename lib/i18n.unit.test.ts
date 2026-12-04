@@ -1,10 +1,20 @@
 import { readdir } from 'node:fs/promises'
 import { basename, extname, resolve } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   generateChromeMessages,
   parseMessagesFile,
 } from '@wxt-dev/i18n/build'
+import {
+  documentLanguage,
+  getUiLanguage,
+  isUiLanguageSetting,
+  setUiLanguage,
+  subscribeUiLanguage,
+  t,
+  UI_LANGUAGE_OPTIONS,
+  UI_LANGUAGES,
+} from './i18n'
 import {
   getDefaultTargetLanguage,
   getLocalizedLanguageOptions,
@@ -141,5 +151,62 @@ describe('default target language and localized language options', () => {
     // Invalid locale string should fall back gracefully without throwing.
     const fallbackOptions = getLocalizedLanguageOptions('invalid!!!locale')
     expect(fallbackOptions).toHaveLength(totalLangs)
+  })
+})
+
+describe('runtime uiLanguage override', () => {
+  afterEach(() => setUiLanguage('auto'))
+
+  it('exposes options for every supported UI language', () => {
+    expect(UI_LANGUAGE_OPTIONS.map((o) => o.value)).toEqual([...UI_LANGUAGES])
+    expect(isUiLanguageSetting('auto')).toBe(true)
+    expect(isUiLanguageSetting('ja')).toBe(true)
+    expect(isUiLanguageSetting('zh_CN')).toBe(true)
+    expect(isUiLanguageSetting('fr')).toBe(false)
+  })
+
+  it('switches locale synchronously, formats named substitutions, and notifies subscribers', () => {
+    const listener = vi.fn()
+    const unsubscribe = subscribeUiLanguage(listener)
+
+    expect(getUiLanguage()).toBe('auto')
+
+    setUiLanguage('ja')
+    expect(getUiLanguage()).toBe('ja')
+    expect(documentLanguage()).toBe('ja')
+    expect(t('popup.enableSubtitles')).toBe('字幕を有効にする')
+    expect(t('errors.impRequestFailed', { status: 503 })).toBe(
+      'Imp Credits：リクエストに失敗しました（503）',
+    )
+
+    setUiLanguage('zh_TW')
+    expect(documentLanguage()).toBe('zh-TW')
+    expect(t('options.uiLanguage')).toBe('介面語言')
+    expect(t('options.openai.connectionFailed', { message: '401' })).toBe(
+      '連線失敗：401',
+    )
+
+    setUiLanguage('ru')
+    expect(documentLanguage()).toBe('ru')
+    expect(t('errors.unsupportedEngine', { engine: 'foo' })).toBe(
+      'Движок перевода «foo» не поддерживается.',
+    )
+
+    setUiLanguage('pt_BR')
+    expect(documentLanguage()).toBe('pt-BR')
+    expect(t('impConnect.failed', { error: '400' })).toBe(
+      'Falha na conexão: 400 — tente novamente nas configurações da extensão',
+    )
+
+    expect(listener).toHaveBeenCalledTimes(4)
+    // Setting the same language again should be a no-op.
+    setUiLanguage('pt_BR')
+    expect(listener).toHaveBeenCalledTimes(4)
+
+    setUiLanguage('auto')
+    expect(getUiLanguage()).toBe('auto')
+    expect(listener).toHaveBeenCalledTimes(5)
+
+    unsubscribe()
   })
 })

@@ -33,6 +33,8 @@
     "errorLoadingSettings": "載入設定失敗：{message}",
     "failedToSaveSettings": "儲存設定失敗",
     "subtitleDisplay": "字幕顯示方式",
+    "uiLanguage": "介面語言",
+    "uiLanguageAuto": "跟隨瀏覽器",
     "displayModes": {
       "bilingual": "原文 + 譯文",
       "translationOnly": "僅顯示譯文"

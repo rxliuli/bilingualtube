@@ -33,6 +33,8 @@
     "errorLoadingSettings": "Error loading settings: {message}",
     "failedToSaveSettings": "Failed to save settings",
     "subtitleDisplay": "Subtitle Display",
+    "uiLanguage": "Interface Language",
+    "uiLanguageAuto": "Follow browser",
     "displayModes": {
       "bilingual": "Original + Translation",
       "translationOnly": "Translation only"

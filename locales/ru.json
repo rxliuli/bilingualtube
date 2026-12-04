@@ -33,6 +33,8 @@
     "errorLoadingSettings": "Ошибка загрузки настроек: {message}",
     "failedToSaveSettings": "Не удалось сохранить настройки",
     "subtitleDisplay": "Отображение субтитров",
+    "uiLanguage": "Язык интерфейса",
+    "uiLanguageAuto": "Как в браузере",
     "displayModes": {
       "bilingual": "Оригинал + перевод",
       "translationOnly": "Только перевод"

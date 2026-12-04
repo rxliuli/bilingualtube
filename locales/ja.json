@@ -33,6 +33,8 @@
     "errorLoadingSettings": "設定の読み込みエラー：{message}",
     "failedToSaveSettings": "設定の保存に失敗しました",
     "subtitleDisplay": "字幕の表示形式",
+    "uiLanguage": "表示言語",
+    "uiLanguageAuto": "ブラウザの設定に従う",
     "displayModes": {
       "bilingual": "原文 + 翻訳",
       "translationOnly": "翻訳のみ"

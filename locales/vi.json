@@ -33,6 +33,8 @@
     "errorLoadingSettings": "Lỗi khi tải cài đặt: {message}",
     "failedToSaveSettings": "Không thể lưu cài đặt",
     "subtitleDisplay": "Hiển thị phụ đề",
+    "uiLanguage": "Ngôn ngữ giao diện",
+    "uiLanguageAuto": "Theo trình duyệt",
     "displayModes": {
       "bilingual": "Bản gốc + Bản dịch",
       "translationOnly": "Chỉ bản dịch"

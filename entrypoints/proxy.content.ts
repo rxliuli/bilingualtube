@@ -1,4 +1,4 @@
-import { i18n } from '#i18n'
+import { setUiLanguage, t } from '@/lib/i18n'
 import { eventMessager } from '@/lib/eventMessage'
 import { messager } from '@/lib/message'
 
@@ -12,9 +12,13 @@ export default defineContentScript({
     eventMessager.onMessage('getSettings', () =>
       messager.sendMessage('getSettings'),
     )
-    eventMessager.onMessage('getUiStrings', () => ({
-      subtitleLoaded: i18n.t('content.subtitleLoaded'),
-    }))
+    eventMessager.onMessage('getUiStrings', async () => {
+      const settings = await messager.sendMessage('getSettings')
+      setUiLanguage(settings.uiLanguage)
+      return {
+        subtitleLoaded: t('content.subtitleLoaded'),
+      }
+    })
     browser.storage.onChanged.addListener((changes, areaName) => {
       if (areaName !== 'sync' || !('settings' in changes)) return
       eventMessager.sendMessage('settingsChanged').catch(() => {})

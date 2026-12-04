@@ -1,7 +1,8 @@
 import { isForExtension } from '@rxliuli/imp-credits-sdk'
-import { i18n } from '#i18n'
+import { setUiLanguage, t } from '@/lib/i18n'
 import { IMP_SRC } from '@/lib/imp'
 import { messager } from '@/lib/message'
+import { getMergedSettings } from '@/lib/settings'
 
 // The Imp Credits Worker serves this success page at /api/connect/success
 // (the SPA's /connect page hard-navigates there via a real form POST), so
@@ -44,11 +45,13 @@ export default defineContentScript({
     if (!isForExtension({ src: IMP_SRC, url: location.href })) return
 
     try {
+      const settings = await getMergedSettings().catch(() => undefined)
+      setUiLanguage(settings?.uiLanguage)
       const result = await messager.sendMessage('impConnect', code)
       // On success the success page itself already says "you can close this
       // tab" — nothing else to do here.
       if (!result.ok) {
-        showConnectError(result.error ?? i18n.t('errors.unknown'))
+        showConnectError(result.error ?? t('errors.unknown'))
       }
     } catch (err) {
       showConnectError(err instanceof Error ? err.message : String(err))
@@ -58,7 +61,7 @@ export default defineContentScript({
 
 function showConnectError(error: string): void {
   const banner = document.createElement('div')
-  banner.textContent = i18n.t('impConnect.failed', { error })
+  banner.textContent = t('impConnect.failed', { error })
   Object.assign(banner.style, {
     position: 'fixed',
     top: '0',

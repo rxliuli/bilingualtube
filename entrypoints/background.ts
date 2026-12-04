@@ -1,5 +1,5 @@
 import { checkConnection, exchangeCode, humanizeError } from '@rxliuli/imp-credits-sdk'
-import { i18n } from '#i18n'
+import { setUiLanguage, t } from '@/lib/i18n'
 import {
   messager,
   type ConnectionCheckResult,
@@ -35,24 +35,24 @@ class UnsupportedEngineError extends TranslateError {
 
 function formatTranslateError(error: unknown): string {
   if (error instanceof UnsupportedEngineError) {
-    return i18n.t('errors.unsupportedEngine', { engine: error.engine })
+    return t('errors.unsupportedEngine', { engine: error.engine })
   }
   if (error instanceof ImpNotConnectedError) {
-    return i18n.t('errors.impNotConnected')
+    return t('errors.impNotConnected')
   }
   if (error instanceof OpenAIConfigError) {
     return error.code === 'api-key-not-set'
-      ? i18n.t('errors.openaiApiKeyNotSet')
-      : i18n.t('errors.openaiBaseUrlNotSet')
+      ? t('errors.openaiApiKeyNotSet')
+      : t('errors.openaiBaseUrlNotSet')
   }
   if (error instanceof ApiError) {
     const status = error.status
-    if (status === 401) return i18n.t('errors.impSessionExpired')
-    if (status === 402) return i18n.t('errors.impBalanceLow')
-    if (status === 413) return i18n.t('errors.impPayloadTooLarge')
-    if (status === 429) return i18n.t('errors.impRateLimited')
-    if (status >= 500) return i18n.t('errors.impServerError')
-    return i18n.t('errors.impRequestFailed', { status })
+    if (status === 401) return t('errors.impSessionExpired')
+    if (status === 402) return t('errors.impBalanceLow')
+    if (status === 413) return t('errors.impPayloadTooLarge')
+    if (status === 429) return t('errors.impRateLimited')
+    if (status >= 500) return t('errors.impServerError')
+    return t('errors.impRequestFailed', { status })
   }
   return humanizeImpError(error)
 }
@@ -93,6 +93,7 @@ function getTranslator(settings: Settings) {
 
 async function translate(texts: string[]): Promise<TranslateResponse> {
   const settings = await getMergedSettings()
+  setUiLanguage(settings.uiLanguage)
 
   if (settings.enabled === false) {
     return { ok: true, texts: [] }
@@ -128,7 +129,7 @@ async function translate(texts: string[]): Promise<TranslateResponse> {
     return {
       ok: false,
       kind: failure?.kind ?? 'transient',
-      message: failure?.message ?? i18n.t('errors.translationPaused'),
+      message: failure?.message ?? t('errors.translationPaused'),
       retryAfterMs: failure?.retryAfterMs,
     }
   }
@@ -196,6 +197,7 @@ export default defineBackground(() => {
 
     translationGate.reset()
     const nextSettings = changes.settings.newValue as Settings | undefined
+    setUiLanguage(nextSettings?.uiLanguage)
     refreshBadge(nextSettings?.enabled !== false)
   })
 

@@ -33,6 +33,8 @@
     "errorLoadingSettings": "Erro ao carregar configurações: {message}",
     "failedToSaveSettings": "Falha ao salvar configurações",
     "subtitleDisplay": "Exibição de legendas",
+    "uiLanguage": "Idioma da interface",
+    "uiLanguageAuto": "Seguir navegador",
     "displayModes": {
       "bilingual": "Original + Tradução",
       "translationOnly": "Somente tradução"

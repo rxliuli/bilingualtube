@@ -33,6 +33,8 @@
     "errorLoadingSettings": "加载设置失败：{message}",
     "failedToSaveSettings": "保存设置失败",
     "subtitleDisplay": "字幕显示方式",
+    "uiLanguage": "界面语言",
+    "uiLanguageAuto": "跟随浏览器",
     "displayModes": {
       "bilingual": "原文 + 译文",
       "translationOnly": "仅显示译文"

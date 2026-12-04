@@ -1,12 +1,15 @@
 import ReactDOM from 'react-dom/client'
-import { getUILanguage } from '@/lib/translate/lang'
+import { startUiLanguage } from '@/hooks/use-ui-language'
 import { App } from './App'
 import '../options/style.css'
 
-document.documentElement.lang = getUILanguage().replaceAll('_', '-')
-
-const root = document.getElementById('root')
-
-if (root) {
-  ReactDOM.createRoot(root).render(<App />)
-}
+// Render after the stored uiLanguage is applied so the popup never flashes
+// the browser locale before switching.
+void startUiLanguage()
+  .catch(console.error)
+  .then(() => {
+    const root = document.getElementById('root')
+    if (root) {
+      ReactDOM.createRoot(root).render(<App />)
+    }
+  })

@@ -1,5 +1,13 @@
 import { useEffect, useMemo, useState } from 'react'
-import { i18n } from '#i18n'
+import { useUiLanguage } from '@/hooks/use-ui-language'
+import {
+  applyDocumentLanguage,
+  documentLanguage,
+  setUiLanguage,
+  t,
+  UI_LANGUAGE_OPTIONS,
+  type UiLanguageSetting,
+} from '@/lib/i18n'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
@@ -26,9 +34,13 @@ import { IMP_CONNECT_URL } from '@/lib/imp'
 import { cn } from '@/lib/utils'
 
 export function OptionsForm() {
+  const uiLanguage = useUiLanguage()
   const [settings, setSettings] = useState<Settings | null>(null)
   const [error, setError] = useState<Error | null>(null)
-  const languageOptions = useMemo(() => getLocalizedLanguageOptions(), [])
+  const languageOptions = useMemo(
+    () => getLocalizedLanguageOptions(documentLanguage()),
+    [uiLanguage],
+  )
 
   // Reload settings whenever storage changes so the options page picks up a
   // new Imp key the connect flow writes in the background (engine + imp.apiKey)
@@ -48,7 +60,7 @@ export function OptionsForm() {
     setSettings((prev) => (prev ? { ...prev, ...updates } : prev))
     getSyncSettings().then((syncSettings) => {
       setSyncSettings({ ...syncSettings, ...updates }).catch((error) => {
-        toast.error(i18n.t('options.failedToSaveSettings'))
+        toast.error(t('options.failedToSaveSettings'))
         console.error(error)
       })
     })
@@ -58,7 +70,7 @@ export function OptionsForm() {
     return (
       <div className="flex items-center justify-center min-h-screen">
         <div className="text-destructive">
-          {i18n.t('options.errorLoadingSettings', { message: error.message })}
+          {t('options.errorLoadingSettings', { message: error.message })}
         </div>
       </div>
     )
@@ -68,7 +80,7 @@ export function OptionsForm() {
     return (
       <div className="flex items-center justify-center min-h-screen">
         <div className="text-muted-foreground">
-          {i18n.t('options.loadingSettings')}
+          {t('options.loadingSettings')}
         </div>
       </div>
     )
@@ -88,7 +100,7 @@ export function OptionsForm() {
             className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-primary transition-colors"
           >
             <ExternalLink className="w-3.5 h-3.5" />
-            {i18n.t('options.exploreExtensions')}
+            {t('options.exploreExtensions')}
           </a>
         </div>
         <a
@@ -99,11 +111,11 @@ export function OptionsForm() {
           <Button
             variant="secondary"
             className="px-2.5 sm:px-4"
-            aria-label={i18n.t('options.joinGroup')}
+            aria-label={t('options.joinGroup')}
           >
             <FaDiscord className="h-4 w-4 text-indigo-500" />
             <span className="hidden sm:inline">
-              {i18n.t('options.joinGroup')}
+              {t('options.joinGroup')}
             </span>
           </Button>
         </a>
@@ -115,7 +127,7 @@ export function OptionsForm() {
       >
         {/* Target Language - Always visible */}
         <div className="space-y-2">
-          <Label htmlFor="to">{i18n.t('common.targetLanguage')}</Label>
+          <Label htmlFor="to">{t('common.targetLanguage')}</Label>
           <NativeSelect
             id="to"
             value={settings.to || getDefaultTargetLanguage()}
@@ -132,7 +144,7 @@ export function OptionsForm() {
         {/* Subtitle Display - Always visible */}
         <div className="space-y-2">
           <Label htmlFor="displayMode">
-            {i18n.t('options.subtitleDisplay')}
+            {t('options.subtitleDisplay')}
           </Label>
           <NativeSelect
             id="displayMode"
@@ -142,17 +154,17 @@ export function OptionsForm() {
             }
           >
             <NativeSelectOption value="bilingual">
-              {i18n.t('options.displayModes.bilingual')}
+              {t('options.displayModes.bilingual')}
             </NativeSelectOption>
             <NativeSelectOption value="translation-only">
-              {i18n.t('options.displayModes.translationOnly')}
+              {t('options.displayModes.translationOnly')}
             </NativeSelectOption>
           </NativeSelect>
         </div>
 
         {/* Engine - Always visible */}
         <div className="space-y-2">
-          <Label htmlFor="engine">{i18n.t('options.engine')}</Label>
+          <Label htmlFor="engine">{t('options.engine')}</Label>
           <NativeSelect
             id="engine"
             value={currentEngine}
@@ -174,7 +186,7 @@ export function OptionsForm() {
           <>
             <div className="space-y-2">
               <Label htmlFor="openai-api-key">
-                {i18n.t('options.openai.apiKey')}
+                {t('options.openai.apiKey')}
               </Label>
               <Input
                 id="openai-api-key"
@@ -189,7 +201,7 @@ export function OptionsForm() {
 
             <div className="space-y-2">
               <Label htmlFor="openai-model">
-                {i18n.t('options.openai.model')}
+                {t('options.openai.model')}
               </Label>
               <Input
                 id="openai-model"
@@ -204,7 +216,7 @@ export function OptionsForm() {
 
             <div className="space-y-2">
               <Label htmlFor="openai-base-url">
-                {i18n.t('options.openai.baseUrl')}
+                {t('options.openai.baseUrl')}
               </Label>
               <Input
                 id="openai-base-url"
@@ -224,6 +236,34 @@ export function OptionsForm() {
         {currentEngine === 'imp' && (
           <ImpCreditsSection settings={settings} />
         )}
+
+        {/* Interface Language - Separated from translation settings */}
+        <div className="space-y-2 border-t pt-6">
+          <Label htmlFor="uiLanguage">{t('options.uiLanguage')}</Label>
+          <NativeSelect
+            id="uiLanguage"
+            value={settings.uiLanguage ?? 'auto'}
+            onChange={(e) => {
+              const next = e.target.value as UiLanguageSetting
+              setUiLanguage(next)
+              applyDocumentLanguage()
+              updateSetting({ uiLanguage: next })
+            }}
+          >
+            <NativeSelectOption value="auto">
+              {t('options.uiLanguageAuto')}
+            </NativeSelectOption>
+            {UI_LANGUAGE_OPTIONS.map((option) => (
+              <NativeSelectOption
+                key={option.value}
+                value={option.value}
+                lang={option.lang}
+              >
+                {option.label}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+        </div>
       </form>
     </div>
   )
@@ -240,18 +280,18 @@ function TestConnectionButton({ settings }: { settings: Settings }) {
         baseUrl: settings['openai.baseUrl'],
         model: settings['openai.model'],
       })
-      toast.success(i18n.t('options.openai.connectionSuccess'))
+      toast.success(t('options.openai.connectionSuccess'))
     } catch (e) {
       let message: string
       if (e instanceof OpenAIConfigError) {
         message =
           e.code === 'api-key-not-set'
-            ? i18n.t('options.openai.apiKeyRequired')
-            : i18n.t('options.openai.baseUrlRequired')
+            ? t('options.openai.apiKeyRequired')
+            : t('options.openai.baseUrlRequired')
       } else {
         message = e instanceof Error ? e.message : String(e)
       }
-      toast.error(i18n.t('options.openai.connectionFailed', { message }))
+      toast.error(t('options.openai.connectionFailed', { message }))
     } finally {
       setTesting(false)
     }
@@ -260,8 +300,8 @@ function TestConnectionButton({ settings }: { settings: Settings }) {
   return (
     <Button type="button" variant="outline" onClick={handleTest} disabled={testing}>
       {testing
-        ? i18n.t('options.openai.testing')
-        : i18n.t('options.openai.testConnection')}
+        ? t('options.openai.testing')
+        : t('options.openai.testConnection')}
     </Button>
   )
 }
@@ -304,20 +344,20 @@ function ImpCreditsSection({ settings }: { settings: Settings }) {
   }
 
   const statusInfo = {
-    idle: { dot: 'bg-muted', label: i18n.t('options.imp.notConnected') },
+    idle: { dot: 'bg-muted', label: t('options.imp.notConnected') },
     checking: {
       dot: 'bg-muted animate-pulse',
-      label: i18n.t('options.imp.checking'),
+      label: t('options.imp.checking'),
     },
     connected: {
       dot: 'bg-green-500',
-      label: i18n.t('options.imp.connected'),
+      label: t('options.imp.connected'),
     },
     disconnected: {
       dot: 'bg-red-500',
-      label: i18n.t('options.imp.disconnected'),
+      label: t('options.imp.disconnected'),
     },
-    unknown: { dot: 'bg-amber-500', label: i18n.t('options.imp.unknown') },
+    unknown: { dot: 'bg-amber-500', label: t('options.imp.unknown') },
   }[connStatus]
 
   return (
@@ -332,13 +372,13 @@ function ImpCreditsSection({ settings }: { settings: Settings }) {
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Button variant="secondary" onClick={connect}>
-              {i18n.t('options.imp.reconnect')}
+              {t('options.imp.reconnect')}
             </Button>
           </div>
         </div>
       ) : (
         <Button className="w-full" onClick={connect}>
-          {i18n.t('options.imp.connect')}
+          {t('options.imp.connect')}
         </Button>
       )}
     </div>
