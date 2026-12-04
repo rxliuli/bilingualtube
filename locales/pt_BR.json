@@ -6,7 +6,7 @@
   },
   "popup": {
     "enableSubtitles": "Ativar legendas",
-    "reportIssueButton": "Relatar problema de divisão de legenda",
+    "reportIssueButton": "Relatar divisão de legenda",
     "errors": {
       "loadSettings": "Não foi possível carregar as configurações. Reabra este pop-up.",
       "saveChange": "Não foi possível salvar a alteração. Tente novamente.",

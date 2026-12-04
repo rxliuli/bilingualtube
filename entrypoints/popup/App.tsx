@@ -353,14 +353,14 @@ export function App() {
               type="button"
               variant="outline"
               size="sm"
-              className="w-full justify-between text-xs"
+              className="w-full justify-between gap-2 text-xs"
               onClick={handleOpenReport}
             >
-              <span className="inline-flex items-center gap-1.5">
-                <Flag className="size-3.5" aria-hidden="true" />
-                {t('popup.reportIssueButton')}
+              <span className="inline-flex min-w-0 items-center gap-1.5">
+                <Flag className="size-3.5 shrink-0" aria-hidden="true" />
+                <span className="truncate">{t('popup.reportIssueButton')}</span>
               </span>
-              <span className="text-muted-foreground">
+              <span className="shrink-0 text-muted-foreground">
                 {formatTimestamp(reportContext.windowStartSec)}
               </span>
             </Button>
