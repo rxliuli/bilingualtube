@@ -1,4 +1,5 @@
-import { i18n } from '#i18n'
+import { createI18n } from '@wxt-dev/i18n'
+import type { GeneratedI18nStructure } from '#i18n'
 import en from '@/locales/en.json'
 import ja from '@/locales/ja.json'
 import ko from '@/locales/ko.json'
@@ -96,6 +97,8 @@ function applyNamedSubstitutions(
       : match
   })
 }
+
+const i18n = createI18n<GeneratedI18nStructure>()
 
 let override: UiLanguage | undefined
 const listeners = new Set<() => void>()
