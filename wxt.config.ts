@@ -20,12 +20,19 @@ export default defineConfig({
       tailwindcss(),
       {
         name: 'skip-wasm-inline',
-        transform(code: string) {
-          if (!code.includes('ort-wasm-simd-threaded.wasm')) return
-          return code.replace(
+        transform(code: string, id: string) {
+          if (
+            !/[\\/]onnxruntime-web[\\/]/.test(id) ||
+            !code.includes('ort-wasm-simd-threaded.wasm')
+          ) {
+            return
+          }
+          const transformed = code.replace(
             /new URL\("ort-wasm-simd-threaded\.wasm",\s*import\.meta\.url\)/g,
             '({href:""})',
           )
+          if (transformed === code) return
+          return { code: transformed, map: { mappings: '' } }
         },
       },
     ] as any,
