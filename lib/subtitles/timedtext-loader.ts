@@ -22,6 +22,11 @@ export interface TimedtextCoordinator {
   /** Allocate a monotonic sequence number when a timedtext request starts. */
   beginRequest(): number
   /**
+   * Return true if `seq` has already been superseded by a newer committed
+   * response or video invalidation for `videoId`.
+   */
+  isStale(videoId: string, seq: number): boolean
+  /**
    * Invalidate pending requests for a specific video (e.g. when navigating away
    * from that video) and clear the active track state.
    */
@@ -89,6 +94,24 @@ export function getTimedtextTrackKey(url: string): string {
 }
 
 /**
+ * Strip the `tlang` query parameter from a YouTube `/api/timedtext` URL so the
+ * extension can fetch the original untranslated caption track directly.
+ * Returns `null` when `tlang` is absent or empty.
+ */
+export function stripTlangParam(url: string): string | null {
+  try {
+    const parsed = new URL(url)
+    if (!parsed.searchParams.get('tlang')) {
+      return null
+    }
+    parsed.searchParams.delete('tlang')
+    return parsed.toString()
+  } catch {
+    return null
+  }
+}
+
+/**
  * Compute a lightweight fingerprint of a parsed timedtext payload to confirm
  * whether a duplicate request returned identical caption events.
  */
@@ -121,6 +144,11 @@ export function createTimedtextCoordinator(): TimedtextCoordinator {
   return {
     beginRequest() {
       return ++nextSeq
+    },
+
+    isStale(videoId: string, seq: number) {
+      const minValidSeq = minValidSeqByVideo.get(videoId) ?? 0
+      return seq <= minValidSeq
     },
 
     invalidateVideo(videoId?: string) {
@@ -178,4 +206,63 @@ export function createTimedtextCoordinator(): TimedtextCoordinator {
       }
     },
   }
+}
+
+export type OriginalTimedtextFetchResult =
+  | { status: 'ok'; response: Response }
+  | { status: 'skipped'; reason: 'inactive' | 'stale' }
+  | { status: 'http-error'; httpStatus: number }
+  | { status: 'network-error'; error: unknown }
+
+export interface FetchOriginalTimedtextParams {
+  originalUrl: string
+  videoId: string
+  requestSeq: number
+  coordinator: TimedtextCoordinator
+  isActiveVideo: (videoId: string) => boolean
+  fetchImpl: typeof fetch
+}
+
+/**
+ * Fetch the original (non-`tlang`) caption track for an intercepted
+ * auto-translated timedtext request while preserving its original `requestSeq`
+ * and staleness/active-video guards.
+ */
+export async function fetchOriginalTimedtext(
+  params: FetchOriginalTimedtextParams,
+): Promise<OriginalTimedtextFetchResult> {
+  const {
+    originalUrl,
+    videoId,
+    requestSeq,
+    coordinator,
+    isActiveVideo,
+    fetchImpl,
+  } = params
+
+  if (!isActiveVideo(videoId)) {
+    return { status: 'skipped', reason: 'inactive' }
+  }
+  if (coordinator.isStale(videoId, requestSeq)) {
+    return { status: 'skipped', reason: 'stale' }
+  }
+
+  let response: Response
+  try {
+    response = await fetchImpl(originalUrl)
+  } catch (error) {
+    return { status: 'network-error', error }
+  }
+
+  if (!isActiveVideo(videoId)) {
+    return { status: 'skipped', reason: 'inactive' }
+  }
+  if (coordinator.isStale(videoId, requestSeq)) {
+    return { status: 'skipped', reason: 'stale' }
+  }
+  if (response.status !== 200) {
+    return { status: 'http-error', httpStatus: response.status }
+  }
+
+  return { status: 'ok', response }
 }

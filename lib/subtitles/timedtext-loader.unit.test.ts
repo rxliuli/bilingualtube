@@ -1,9 +1,11 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   createTimedtextCoordinator,
+  fetchOriginalTimedtext,
   getTimedtextContentSignature,
   getTimedtextTrackKey,
   parseTimeParam,
+  stripTlangParam,
 } from './timedtext-loader'
 import type { GetTimedtextResp } from './youtube-types'
 
@@ -86,6 +88,35 @@ describe('getTimedtextContentSignature', () => {
       getTimedtextContentSignature(sampleResp('different')),
     )
     expect(getTimedtextContentSignature({ events: [] })).toBe('0')
+  })
+})
+
+describe('stripTlangParam', () => {
+  it('removes tlang while preserving auth and track params', () => {
+    const withTlang =
+      'https://www.youtube.com/api/timedtext?v=XUqDddNo_FM&lang=en-US&potc=1&pot=TOKEN%3D%3D&fmt=json3&tlang=ja&c=WEB'
+    const stripped = stripTlangParam(withTlang)
+    expect(stripped).not.toBeNull()
+    const parsed = new URL(stripped!)
+    expect(parsed.searchParams.get('tlang')).toBeNull()
+    expect(parsed.searchParams.get('v')).toBe('XUqDddNo_FM')
+    expect(parsed.searchParams.get('lang')).toBe('en-US')
+    expect(parsed.searchParams.get('pot')).toBe('TOKEN==')
+    expect(parsed.searchParams.get('fmt')).toBe('json3')
+  })
+
+  it('returns null when tlang is absent, empty, or url is invalid', () => {
+    expect(
+      stripTlangParam(
+        'https://www.youtube.com/api/timedtext?v=XUqDddNo_FM&lang=en-US&fmt=json3',
+      ),
+    ).toBeNull()
+    expect(
+      stripTlangParam(
+        'https://www.youtube.com/api/timedtext?v=XUqDddNo_FM&lang=en-US&tlang=',
+      ),
+    ).toBeNull()
+    expect(stripTlangParam('not a url')).toBeNull()
   })
 })
 
@@ -294,5 +325,186 @@ describe('createTimedtextCoordinator', () => {
         hasLoadedSubtitles: false,
       }),
     ).toBe('commit')
+  })
+
+  it('reports staleness per video without affecting other videos', () => {
+    const coord = createTimedtextCoordinator()
+    const seqA1 = coord.beginRequest()
+    const seqB1 = coord.beginRequest()
+    const seqA2 = coord.beginRequest()
+
+    expect(coord.isStale('videoA', seqA1)).toBe(false)
+    expect(coord.isStale('videoB', seqB1)).toBe(false)
+
+    coord.commitResponse({
+      seq: seqA2,
+      videoId: 'videoA',
+      trackKey: trackEnAsr,
+      contentSignature: sigA,
+      hasLoadedSubtitles: false,
+    })
+
+    expect(coord.isStale('videoA', seqA1)).toBe(true)
+    expect(coord.isStale('videoA', seqA2)).toBe(true)
+    expect(coord.isStale('videoB', seqB1)).toBe(false)
+  })
+})
+
+describe('fetchOriginalTimedtext', () => {
+  const originalUrl =
+    'https://www.youtube.com/api/timedtext?v=XUqDddNo_FM&lang=en-US&fmt=json3'
+  const trackEnUs = getTimedtextTrackKey(originalUrl)
+  const trackZhCn = getTimedtextTrackKey(
+    'https://www.youtube.com/api/timedtext?v=XUqDddNo_FM&lang=zh-CN&fmt=json3',
+  )
+  const sigEn = getTimedtextContentSignature(sampleResp('english cue'))
+  const sigZh = getTimedtextContentSignature(sampleResp('chinese cue'))
+
+  it('fetches the original track and preserves requestSeq for commit after an upstream tlang 429', async () => {
+    const coord = createTimedtextCoordinator()
+    const seqTlang = coord.beginRequest()
+    const fetchImpl = vi.fn<typeof fetch>(
+      async () => new Response(JSON.stringify(sampleResp('english cue')), { status: 200 }),
+    )
+
+    const result = await fetchOriginalTimedtext({
+      originalUrl,
+      videoId: 'XUqDddNo_FM',
+      requestSeq: seqTlang,
+      coordinator: coord,
+      isActiveVideo: (id) => id === 'XUqDddNo_FM',
+      fetchImpl,
+    })
+
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    expect(fetchImpl).toHaveBeenCalledWith(originalUrl)
+    expect(result.status).toBe('ok')
+    expect(
+      coord.commitResponse({
+        seq: seqTlang,
+        videoId: 'XUqDddNo_FM',
+        trackKey: trackEnUs,
+        contentSignature: sigEn,
+        hasLoadedSubtitles: false,
+      }),
+    ).toBe('commit')
+  })
+
+  it('skips fetching without network call when a newer manual track switch already committed', async () => {
+    const coord = createTimedtextCoordinator()
+    const seqOldTlang = coord.beginRequest()
+    const seqNewZh = coord.beginRequest()
+
+    coord.commitResponse({
+      seq: seqNewZh,
+      videoId: 'XUqDddNo_FM',
+      trackKey: trackZhCn,
+      contentSignature: sigZh,
+      hasLoadedSubtitles: false,
+    })
+
+    const fetchImpl = vi.fn<typeof fetch>()
+    const result = await fetchOriginalTimedtext({
+      originalUrl,
+      videoId: 'XUqDddNo_FM',
+      requestSeq: seqOldTlang,
+      coordinator: coord,
+      isActiveVideo: (id) => id === 'XUqDddNo_FM',
+      fetchImpl,
+    })
+
+    expect(result).toEqual({ status: 'skipped', reason: 'stale' })
+    expect(fetchImpl).not.toHaveBeenCalled()
+  })
+
+  it('drops the re-fetched response if a newer track committed while the fetch was in flight', async () => {
+    const coord = createTimedtextCoordinator()
+    const seqOldTlang = coord.beginRequest()
+    const seqNewZh = coord.beginRequest()
+
+    const fetchImpl = vi.fn<typeof fetch>(async () => {
+      // Newer track commits before the tlang fallback fetch settles.
+      coord.commitResponse({
+        seq: seqNewZh,
+        videoId: 'XUqDddNo_FM',
+        trackKey: trackZhCn,
+        contentSignature: sigZh,
+        hasLoadedSubtitles: false,
+      })
+      return new Response(JSON.stringify(sampleResp('english cue')), { status: 200 })
+    })
+
+    const result = await fetchOriginalTimedtext({
+      originalUrl,
+      videoId: 'XUqDddNo_FM',
+      requestSeq: seqOldTlang,
+      coordinator: coord,
+      isActiveVideo: (id) => id === 'XUqDddNo_FM',
+      fetchImpl,
+    })
+
+    expect(result).toEqual({ status: 'skipped', reason: 'stale' })
+  })
+
+  it('skips when video becomes inactive before or during the re-fetch', async () => {
+    const coord = createTimedtextCoordinator()
+    const seq1 = coord.beginRequest()
+    const fetchImpl = vi.fn<typeof fetch>()
+
+    expect(
+      await fetchOriginalTimedtext({
+        originalUrl,
+        videoId: 'XUqDddNo_FM',
+        requestSeq: seq1,
+        coordinator: coord,
+        isActiveVideo: () => false,
+        fetchImpl,
+      }),
+    ).toEqual({ status: 'skipped', reason: 'inactive' })
+    expect(fetchImpl).not.toHaveBeenCalled()
+
+    let active = true
+    const seq2 = coord.beginRequest()
+    const fetchImplDuringNav = vi.fn<typeof fetch>(async () => {
+      active = false
+      return new Response(JSON.stringify(sampleResp('english cue')), { status: 200 })
+    })
+    expect(
+      await fetchOriginalTimedtext({
+        originalUrl,
+        videoId: 'XUqDddNo_FM',
+        requestSeq: seq2,
+        coordinator: coord,
+        isActiveVideo: () => active,
+        fetchImpl: fetchImplDuringNav,
+      }),
+    ).toEqual({ status: 'skipped', reason: 'inactive' })
+  })
+
+  it('reports http-error and network-error cleanly without throwing', async () => {
+    const coord = createTimedtextCoordinator()
+
+    const httpResult = await fetchOriginalTimedtext({
+      originalUrl,
+      videoId: 'XUqDddNo_FM',
+      requestSeq: coord.beginRequest(),
+      coordinator: coord,
+      isActiveVideo: () => true,
+      fetchImpl: async () => new Response('rate limited', { status: 429 }),
+    })
+    expect(httpResult).toEqual({ status: 'http-error', httpStatus: 429 })
+
+    const err = new TypeError('Failed to fetch')
+    const networkResult = await fetchOriginalTimedtext({
+      originalUrl,
+      videoId: 'XUqDddNo_FM',
+      requestSeq: coord.beginRequest(),
+      coordinator: coord,
+      isActiveVideo: () => true,
+      fetchImpl: async () => {
+        throw err
+      },
+    })
+    expect(networkResult).toEqual({ status: 'network-error', error: err })
   })
 })

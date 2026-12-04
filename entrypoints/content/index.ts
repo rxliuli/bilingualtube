@@ -39,9 +39,11 @@ import {
 } from '@/lib/subtitles/video-id'
 import {
   createTimedtextCoordinator,
+  fetchOriginalTimedtext,
   getTimedtextContentSignature,
   getTimedtextTrackKey,
   parseTimeParam,
+  stripTlangParam,
 } from '@/lib/subtitles/timedtext-loader'
 
 // Header to identify internal extension requests
@@ -228,6 +230,10 @@ export default defineContentScript({
 })
 
 function setupSubtitleInterception() {
+  // Capture native fetch before Vista wraps it so internal re-fetches of
+  // non-`tlang` original tracks bypass our interceptor (preserving the
+  // original `requestSeq` without sending custom headers to YouTube).
+  const rawFetch = window.fetch.bind(window)
   const vista = new Vista([interceptFetch, interceptXHR])
   // Intercept YouTube subtitle data requests without blocking delivery to the player.
   vista
@@ -245,6 +251,9 @@ function setupSubtitleInterception() {
       const url = c.req.url
       const searchParams = new URL(url).searchParams
       const requestVideoId = searchParams.get('v')
+      const rawLang = searchParams.get('lang')
+      const tlang = searchParams.get('tlang')
+      const originalUrl = stripTlangParam(url)
 
       // Only clear stale subtitles early when switching to a *different* active
       // video. Never wipe an already-loaded (or in-flight) subtitle for the
@@ -262,7 +271,36 @@ function setupSubtitleInterception() {
       }
 
       const requestSeq = timedtextCoordinator.beginRequest()
-      await next()
+      try {
+        await next()
+      } catch (error) {
+        // YouTube's server-side `tlang` auto-translate endpoint occasionally
+        // redirects to Google's `/sorry` page (failing CORS on XHR) while the
+        // original untranslated track still loads normally.
+        if (
+          originalUrl &&
+          tlang &&
+          rawLang &&
+          requestVideoId &&
+          isTimedtextForActiveVideo(requestVideoId, getActiveVideoContext())
+        ) {
+          void refetchOriginalTimedtext({
+            originalUrl,
+            videoId: requestVideoId,
+            rawLang,
+            tlang,
+            kind: searchParams.get('kind'),
+            requestSeq,
+            fetchImpl: rawFetch,
+          }).catch((refetchError) => {
+            console.error(
+              '[BilingualTube] Unexpected error re-fetching original subtitles:',
+              refetchError,
+            )
+          })
+        }
+        throw error
+      }
 
       // Validate active video *after* `next()` so a timedtext request fired
       // milliseconds before SPA `history.pushState` still matches, while hover
@@ -275,16 +313,6 @@ function setupSubtitleInterception() {
         return
       }
 
-      if (c.res.status !== 200) {
-        console.error(
-          '[BilingualTube] Subtitle fetch error: ',
-          c.res.status,
-          url,
-        )
-        return
-      }
-
-      const rawLang = searchParams.get('lang')
       if (!rawLang) {
         console.error(
           '[BilingualTube] Subtitle lang not found in request URL: ',
@@ -294,22 +322,34 @@ function setupSubtitleInterception() {
       }
 
       // `tlang` marks a YouTube auto-translated track (see resolveSubtitleTrack).
-      const tlang = searchParams.get('tlang')
-      if (tlang) {
-        // Re-fetch original subtitles without `tlang` to avoid double
-        // translation (e.g. ja→en→zh). The re-fetch is intercepted by
-        // Vista again and processed through the normal pipeline.
-        const originalUrl = new URL(url)
-        originalUrl.searchParams.delete('tlang')
-        console.log(
-          `[BilingualTube] Auto-translated track detected (lang=${rawLang}, tlang=${tlang}), re-fetching original subtitles.`,
-        )
-        void fetch(originalUrl.toString()).catch((error) => {
+      // Handle before checking `c.res.status !== 200`: YouTube frequently
+      // rate-limits server-side auto-translate requests with HTTP 429 while the
+      // original untranslated track (without `tlang`) still succeeds with 200.
+      if (originalUrl && tlang) {
+        void refetchOriginalTimedtext({
+          originalUrl,
+          videoId: requestVideoId!,
+          rawLang,
+          tlang,
+          kind: searchParams.get('kind'),
+          requestSeq,
+          upstreamStatus: c.res.status,
+          fetchImpl: rawFetch,
+        }).catch((error) => {
           console.error(
-            '[BilingualTube] Failed to re-fetch original subtitles:',
+            '[BilingualTube] Unexpected error re-fetching original subtitles:',
             error,
           )
         })
+        return
+      }
+
+      if (c.res.status !== 200) {
+        console.error(
+          '[BilingualTube] Subtitle fetch error: ',
+          c.res.status,
+          url,
+        )
         return
       }
 
@@ -343,6 +383,77 @@ function setupSubtitleInterception() {
   return () => {
     vista.destroy()
   }
+}
+
+async function refetchOriginalTimedtext(params: {
+  originalUrl: string
+  videoId: string
+  rawLang: string
+  tlang: string
+  kind: string | null
+  requestSeq: number
+  upstreamStatus?: number
+  fetchImpl: typeof fetch
+}) {
+  const {
+    originalUrl,
+    videoId,
+    rawLang,
+    tlang,
+    kind,
+    requestSeq,
+    upstreamStatus,
+    fetchImpl,
+  } = params
+
+  if (
+    !isTimedtextForActiveVideo(videoId, getActiveVideoContext()) ||
+    timedtextCoordinator.isStale(videoId, requestSeq)
+  ) {
+    return
+  }
+
+  console.log(
+    `[BilingualTube] Auto-translated track detected (lang=${rawLang}, tlang=${tlang}, status=${upstreamStatus ?? 'error'}), re-fetching original subtitles.`,
+  )
+
+  const result = await fetchOriginalTimedtext({
+    originalUrl,
+    videoId,
+    requestSeq,
+    coordinator: timedtextCoordinator,
+    isActiveVideo: (id) => isTimedtextForActiveVideo(id, getActiveVideoContext()),
+    fetchImpl,
+  })
+
+  if (result.status === 'skipped') {
+    return
+  }
+  if (result.status === 'network-error') {
+    console.error(
+      '[BilingualTube] Failed to re-fetch original subtitles:',
+      result.error,
+    )
+    return
+  }
+  if (result.status === 'http-error') {
+    console.error(
+      '[BilingualTube] Original subtitle re-fetch error: ',
+      result.httpStatus,
+      originalUrl,
+    )
+    return
+  }
+
+  await processTimedtextResponse({
+    url: originalUrl,
+    videoId,
+    rawLang,
+    kind,
+    trackKey: getTimedtextTrackKey(originalUrl),
+    requestSeq,
+    response: result.response,
+  })
 }
 
 async function processTimedtextResponse(params: {
