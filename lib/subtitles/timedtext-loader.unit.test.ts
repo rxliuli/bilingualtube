@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   createTimedtextCoordinator,
+  createTimedtextStash,
   fetchOriginalTimedtext,
   getTimedtextContentSignature,
   getTimedtextTrackKey,
@@ -506,5 +507,75 @@ describe('fetchOriginalTimedtext', () => {
       },
     })
     expect(networkResult).toEqual({ status: 'network-error', error: err })
+  })
+})
+
+describe('createTimedtextStash', () => {
+  it('awaits synchronously registered pending parses without racing navigation', async () => {
+    const stash = createTimedtextStash(3)
+    let resolveParse!: (val: ReturnType<typeof sampleResp>) => void
+    const pendingResp = new Promise<ReturnType<typeof sampleResp>>((r) => {
+      resolveParse = r
+    })
+
+    stash.setPending(
+      'vidB',
+      pendingResp.then((resp) => ({
+        type: 'parsed' as const,
+        url: 'https://www.youtube.com/api/timedtext?v=vidB&lang=en',
+        videoId: 'vidB',
+        rawLang: 'en',
+        kind: null,
+        trackKey: 'vidB\0en\0\0\0',
+        resp,
+      })),
+    )
+
+    expect(stash.has('vidB')).toBe(true)
+    const getPromise = stash.get('vidB')
+    resolveParse(sampleResp('pre-fetched B'))
+
+    const result = await getPromise
+    expect(result?.type).toBe('parsed')
+    if (result?.type === 'parsed') {
+      expect(result.videoId).toBe('vidB')
+      expect(result.resp.events[0]?.segs?.[0]?.utf8).toBe('pre-fetched B')
+    }
+  })
+
+  it('evicts oldest entries beyond maxEntries and drops failed pending parses', async () => {
+    const stash = createTimedtextStash(2)
+    stash.set({
+      type: 'tlang',
+      originalUrl: 'https://www.youtube.com/api/timedtext?v=v1&lang=en',
+      videoId: 'v1',
+      rawLang: 'en',
+      tlang: 'zh-Hans',
+      kind: 'asr',
+    })
+    stash.set({
+      type: 'tlang',
+      originalUrl: 'https://www.youtube.com/api/timedtext?v=v2&lang=en',
+      videoId: 'v2',
+      rawLang: 'en',
+      tlang: 'zh-Hans',
+      kind: 'asr',
+    })
+    stash.set({
+      type: 'tlang',
+      originalUrl: 'https://www.youtube.com/api/timedtext?v=v3&lang=en',
+      videoId: 'v3',
+      rawLang: 'en',
+      tlang: 'zh-Hans',
+      kind: 'asr',
+    })
+
+    expect(await stash.get('v1')).toBeNull()
+    expect((await stash.get('v2'))?.videoId).toBe('v2')
+    expect((await stash.get('v3'))?.videoId).toBe('v3')
+
+    stash.setPending('broken', Promise.reject(new Error('parse failed')))
+    expect(await stash.get('broken')).toBeNull()
+    expect(stash.has('broken')).toBe(false)
   })
 })

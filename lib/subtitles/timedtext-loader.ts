@@ -266,3 +266,87 @@ export async function fetchOriginalTimedtext(
 
   return { status: 'ok', response }
 }
+
+export type StashedTimedtext =
+  | {
+      type: 'parsed'
+      url: string
+      videoId: string
+      rawLang: string
+      kind: string | null
+      trackKey: string
+      resp: GetTimedtextResp
+    }
+  | {
+      type: 'tlang'
+      originalUrl: string
+      videoId: string
+      rawLang: string
+      tlang: string
+      kind: string | null
+    }
+
+export interface TimedtextStash {
+  /** Store an already-parsed (or tlang-refetch) entry for `videoId`. */
+  set(entry: StashedTimedtext): void
+  /**
+   * Synchronously register an in-flight parse promise for `videoId` so an SPA
+   * navigation completing milliseconds later can await it without racing.
+   */
+  setPending(videoId: string, promise: Promise<StashedTimedtext | null>): void
+  /**
+   * Resolve the most recently stashed entry for `videoId`, awaiting an
+   * in-flight parse if needed.
+   */
+  get(videoId: string): Promise<StashedTimedtext | null>
+  /** Check whether a stash entry (resolved or pending) exists for `videoId`. */
+  has(videoId: string): boolean
+}
+
+/**
+ * Tiny bounded LRU stash for recent `/api/timedtext` payloads keyed by videoId.
+ * Recovers subtitles when YouTube delivers `/api/timedtext` milliseconds before
+ * `history.pushState` / `yt-navigate-finish` or skips re-fetching on Back/Forward.
+ */
+export function createTimedtextStash(maxEntries = 4): TimedtextStash {
+  const entries = new Map<string, Promise<StashedTimedtext | null>>()
+
+  const touch = (videoId: string, promise: Promise<StashedTimedtext | null>) => {
+    if (entries.has(videoId)) {
+      entries.delete(videoId)
+    }
+    entries.set(videoId, promise)
+    if (entries.size > maxEntries) {
+      const oldestKey = entries.keys().next().value
+      if (oldestKey !== undefined) {
+        entries.delete(oldestKey)
+      }
+    }
+  }
+
+  return {
+    set(entry) {
+      touch(entry.videoId, Promise.resolve(entry))
+    },
+
+    setPending(videoId, promise) {
+      const guarded = promise.catch(() => null)
+      touch(videoId, guarded)
+      void guarded.then((resolved) => {
+        if (resolved === null && entries.get(videoId) === guarded) {
+          entries.delete(videoId)
+        }
+      })
+    },
+
+    async get(videoId) {
+      const entryPromise = entries.get(videoId)
+      if (!entryPromise) return null
+      return entryPromise
+    },
+
+    has(videoId) {
+      return entries.has(videoId)
+    },
+  }
+}

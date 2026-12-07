@@ -1,4 +1,4 @@
-html[data-bilingualtube-enabled="true"] #movie_player:not(:has(.ytp-live)) #ytp-caption-window-container {
+html[data-bilingualtube-enabled="true"][data-bilingualtube-ready="true"] #movie_player:not(:has(.ytp-live)) #ytp-caption-window-container {
   display: none !important;
 }
 

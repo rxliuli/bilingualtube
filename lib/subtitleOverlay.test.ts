@@ -8,6 +8,32 @@ describe('bilingual subtitle overlay CSS', () => {
     })
     document.body.innerHTML = ''
     document.documentElement.removeAttribute('data-bilingualtube-enabled')
+    document.documentElement.removeAttribute('data-bilingualtube-ready')
+  })
+
+  it('keeps native YouTube captions visible until data-bilingualtube-ready="true" is set', () => {
+    document.documentElement.setAttribute('data-bilingualtube-enabled', 'true')
+
+    const style = document.createElement('style')
+    style.setAttribute('data-test-overlay', 'true')
+    style.textContent = globalStyle
+    document.head.appendChild(style)
+
+    const moviePlayer = document.createElement('div')
+    moviePlayer.id = 'movie_player'
+    const nativeCaptions = document.createElement('div')
+    nativeCaptions.id = 'ytp-caption-window-container'
+    nativeCaptions.textContent = 'Native caption'
+    moviePlayer.appendChild(nativeCaptions)
+    document.body.appendChild(moviePlayer)
+
+    expect(getComputedStyle(nativeCaptions).display).not.toBe('none')
+
+    document.documentElement.setAttribute('data-bilingualtube-ready', 'true')
+    expect(getComputedStyle(nativeCaptions).display).toBe('none')
+
+    document.documentElement.removeAttribute('data-bilingualtube-ready')
+    expect(getComputedStyle(nativeCaptions).display).not.toBe('none')
   })
 
   it('passes pointer hit-testing through to the video element across both text and empty margins', () => {

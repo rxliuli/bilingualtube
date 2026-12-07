@@ -1,6 +1,10 @@
 import { interceptFetch, interceptXHR, Vista } from '@rxliuli/vista'
 import globalStyle from './global.css?inline'
-import { store, type TranslationToken } from '../../lib/store'
+import {
+  store,
+  type SubtitleEntry,
+  type TranslationToken,
+} from '../../lib/store'
 import { eventMessager } from '@/lib/eventMessage'
 import type { GetTimedtextResp } from '../../lib/subtitles/youtube-types'
 import { observeElement } from '@/lib/observeElement'
@@ -27,8 +31,11 @@ import {
 import { extractSubtitleReportContext } from '@/lib/subtitles/errorReport'
 import { restorePunctuation } from '@/lib/subtitles/restorePunctuationInSubtitles'
 import { mergeRestorationUpdate } from '@/lib/subtitles/restorationMerge'
-import { skipWhileRunning } from '@/lib/async-utils'
 import { createTranslationGate, TranslateError } from '@/lib/translate/backoff'
+import {
+  createReconcilingRunner,
+  withTimeout,
+} from '@/lib/translate/scheduler'
 import { mirrorNativeCaptionStyle } from './subtitleStyleMirror'
 import {
   getActiveVideoId,
@@ -39,6 +46,7 @@ import {
 } from '@/lib/subtitles/video-id'
 import {
   createTimedtextCoordinator,
+  createTimedtextStash,
   fetchOriginalTimedtext,
   getTimedtextContentSignature,
   getTimedtextTrackKey,
@@ -51,15 +59,21 @@ const INTERNAL_REQUEST_HEADER = 'X-BilingualTube-Internal'
 const PROXY_READY_EVENT = 'bilingual-tube-proxy-ready'
 const PROXY_RETRY_INTERVAL_MS = 400
 const PROXY_MAX_ATTEMPTS = 10
+const TRANSLATION_REQUEST_TIMEOUT_MS = 30_000
 
 let subtitlesEnabled = false
 let currentTargetLanguage: string | undefined
+let currentEngine: string | undefined
 let currentDisplayMode: DisplayMode = 'bilingual'
 let settingsLoaded = false
-let translationVersion = 0
 let proxyReady = false
 
 const timedtextCoordinator = createTimedtextCoordinator()
+const timedtextStash = createTimedtextStash(4)
+
+// Captured before Vista wraps `window.fetch` so internal re-fetches bypass our
+// interceptor without sending custom headers to YouTube.
+let nativeFetch: typeof fetch = window.fetch.bind(window)
 
 type MoviePlayerElement = Element & {
   getVideoData?: () => { video_id?: string } | undefined
@@ -119,12 +133,34 @@ function getActiveVideoContext(): ActiveVideoContext {
   }
 }
 
+function isCaptionsToggleEnabled(): boolean {
+  const ccButton = document.querySelector('#movie_player .ytp-subtitles-button')
+  if (!ccButton) return true
+  return ccButton.getAttribute('aria-pressed') !== 'false'
+}
+
+function syncSubtitleReadyAttribute() {
+  const ready = Boolean(store.subtitle && store.subtitle.cues.length > 0)
+  if (ready) {
+    document.documentElement.setAttribute('data-bilingualtube-ready', 'true')
+  } else {
+    document.documentElement.removeAttribute('data-bilingualtube-ready')
+  }
+}
+
+function setActiveSubtitle(entry: SubtitleEntry) {
+  store.setSubtitle(entry)
+  syncSubtitleReadyAttribute()
+}
+
 function resetSubtitleState(reason: string, videoIdToInvalidate?: string) {
   timedtextCoordinator.invalidateVideo(
     videoIdToInvalidate ?? store.subtitle?.videoId,
   )
   store.reset()
   translationGate.reset()
+  translationRunner.invalidate()
+  syncSubtitleReadyAttribute()
   console.log(reason)
 }
 
@@ -229,11 +265,33 @@ export default defineContentScript({
   },
 })
 
+async function parseTimedtextResponse(
+  response: Response,
+  url: string,
+): Promise<GetTimedtextResp | null> {
+  try {
+    const bodyText = await response.text()
+    if (!bodyText.trim()) {
+      console.warn('[BilingualTube] Ignoring empty timedtext response:', url)
+      return null
+    }
+    const resp = JSON.parse(bodyText) as GetTimedtextResp
+    if (!resp?.events) {
+      console.error('[BilingualTube] Subtitle response parse error: ', url)
+      return null
+    }
+    return resp
+  } catch (error) {
+    console.error('[BilingualTube] Subtitle response parse error: ', url, error)
+    return null
+  }
+}
+
 function setupSubtitleInterception() {
   // Capture native fetch before Vista wraps it so internal re-fetches of
   // non-`tlang` original tracks bypass our interceptor (preserving the
   // original `requestSeq` without sending custom headers to YouTube).
-  const rawFetch = window.fetch.bind(window)
+  nativeFetch = window.fetch.bind(window)
   const vista = new Vista([interceptFetch, interceptXHR])
   // Intercept YouTube subtitle data requests without blocking delivery to the player.
   vista
@@ -253,6 +311,7 @@ function setupSubtitleInterception() {
       const requestVideoId = searchParams.get('v')
       const rawLang = searchParams.get('lang')
       const tlang = searchParams.get('tlang')
+      const kind = searchParams.get('kind')
       const originalUrl = stripTlangParam(url)
 
       // Only clear stale subtitles early when switching to a *different* active
@@ -289,9 +348,9 @@ function setupSubtitleInterception() {
             videoId: requestVideoId,
             rawLang,
             tlang,
-            kind: searchParams.get('kind'),
+            kind,
             requestSeq,
-            fetchImpl: rawFetch,
+            fetchImpl: nativeFetch,
           }).catch((refetchError) => {
             console.error(
               '[BilingualTube] Unexpected error re-fetching original subtitles:',
@@ -305,8 +364,49 @@ function setupSubtitleInterception() {
       // Validate active video *after* `next()` so a timedtext request fired
       // milliseconds before SPA `history.pushState` still matches, while hover
       // previews (`#inline-preview-player`) for other videos remain ignored.
+      // When a non-active video's timedtext arrives right before SPA URL
+      // transition finishes, stash it in memory so `yt-navigate-finish` can
+      // hydrate it immediately without waiting for another network fetch.
       const activeContext = getActiveVideoContext()
       if (!isTimedtextForActiveVideo(requestVideoId, activeContext)) {
+        if (requestVideoId && rawLang) {
+          if (originalUrl && tlang) {
+            timedtextStash.set({
+              type: 'tlang',
+              originalUrl,
+              videoId: requestVideoId,
+              rawLang,
+              tlang,
+              kind,
+            })
+          } else if (!tlang && c.res.status === 200) {
+            let stashClone: Response | null = null
+            try {
+              stashClone = c.res.clone()
+            } catch {
+              stashClone = null
+            }
+            if (stashClone) {
+              const trackKey = getTimedtextTrackKey(url)
+              timedtextStash.setPending(
+                requestVideoId,
+                parseTimedtextResponse(stashClone, url).then((resp) =>
+                  resp
+                    ? {
+                        type: 'parsed' as const,
+                        url,
+                        videoId: requestVideoId,
+                        rawLang,
+                        kind,
+                        trackKey,
+                        resp,
+                      }
+                    : null,
+                ),
+              )
+            }
+          }
+        }
         console.log(
           `[BilingualTube] Ignoring timedtext for non-active video (v=${requestVideoId ?? '-'}, active=${getActiveVideoId(activeContext) ?? '-'}).`,
         )
@@ -331,10 +431,10 @@ function setupSubtitleInterception() {
           videoId: requestVideoId!,
           rawLang,
           tlang,
-          kind: searchParams.get('kind'),
+          kind,
           requestSeq,
           upstreamStatus: c.res.status,
-          fetchImpl: rawFetch,
+          fetchImpl: nativeFetch,
         }).catch((error) => {
           console.error(
             '[BilingualTube] Unexpected error re-fetching original subtitles:',
@@ -368,7 +468,7 @@ function setupSubtitleInterception() {
         url,
         videoId: requestVideoId!,
         rawLang,
-        kind: searchParams.get('kind'),
+        kind,
         trackKey: getTimedtextTrackKey(url),
         requestSeq,
         response: clonedRes,
@@ -466,24 +566,45 @@ async function processTimedtextResponse(params: {
   response: Response
 }) {
   const { url, videoId, rawLang, kind, trackKey, requestSeq, response } = params
-
-  let resp: GetTimedtextResp
-  try {
-    const bodyText = await response.text()
-    if (!bodyText.trim()) {
-      console.warn('[BilingualTube] Ignoring empty timedtext response:', url)
-      return
-    }
-    resp = JSON.parse(bodyText) as GetTimedtextResp
-  } catch (error) {
-    console.error('[BilingualTube] Subtitle response parse error: ', url, error)
+  const resp = await parseTimedtextResponse(response, url)
+  if (!resp) {
     return
   }
 
-  if (!resp?.events) {
-    console.error('[BilingualTube] Subtitle response parse error: ', url)
+  // Remember parsed timedtext for fast recovery on Back/Forward SPA navigation.
+  timedtextStash.set({
+    type: 'parsed',
+    url,
+    videoId,
+    rawLang,
+    kind,
+    trackKey,
+    resp,
+  })
+
+  if (!isTimedtextForActiveVideo(videoId, getActiveVideoContext())) {
     return
   }
+
+  await commitParsedTimedtext({
+    videoId,
+    rawLang,
+    kind,
+    trackKey,
+    requestSeq,
+    resp,
+  })
+}
+
+async function commitParsedTimedtext(params: {
+  videoId: string
+  rawLang: string
+  kind: string | null
+  trackKey: string
+  requestSeq: number
+  resp: GetTimedtextResp
+}) {
+  const { videoId, rawLang, kind, trackKey, requestSeq, resp } = params
 
   if (!isTimedtextForActiveVideo(videoId, getActiveVideoContext())) {
     return
@@ -525,6 +646,8 @@ async function processTimedtextResponse(params: {
   // Replace any previous subtitle/stream now that we have a valid response.
   store.reset()
   translationGate.reset()
+  translationRunner.invalidate()
+  syncSubtitleReadyAttribute()
   const signal = store.getSignal()
   console.log(`[BilingualTube] Subtitle store reset for video ${videoId}.`)
 
@@ -555,7 +678,7 @@ async function processTimedtextResponse(params: {
       // Show raw cues immediately while the model loads (hardMaxLength
       // caps unpunctuated runs); the stream below progressively replaces
       // them with punctuation-restored text.
-      store.setSubtitle({
+      setActiveSubtitle({
         videoId,
         lang,
         text: resp,
@@ -563,6 +686,7 @@ async function processTimedtextResponse(params: {
         tokens: data,
         mode,
         modelVersion,
+        restorationFrontierTime: null,
       })
       const initialTime = getActivePlaybackTime(videoId)
       store.setCurrentTime(initialTime)
@@ -597,8 +721,12 @@ async function processTimedtextResponse(params: {
           processed.length < data.length
             ? processed.concat(data.slice(processed.length))
             : processed
+        const restorationFrontierTime =
+          processed.length < data.length
+            ? (processed[processed.length - 1]?.end ?? null)
+            : null
 
-        store.setSubtitle({
+        setActiveSubtitle({
           videoId,
           lang,
           text: resp,
@@ -606,6 +734,7 @@ async function processTimedtextResponse(params: {
           tokens: combinedTokens,
           mode,
           modelVersion,
+          restorationFrontierTime,
         })
 
         // Cheap when nothing changed: only visible untranslated cues are
@@ -615,7 +744,15 @@ async function processTimedtextResponse(params: {
         store.setCurrentTime(playbackTime)
         void triggerTranslation(playbackTime)
       }
+      if (store.subtitle && store.subtitle.videoId === videoId) {
+        store.subtitle.restorationFrontierTime = null
+      }
       timedtextCoordinator.markReady(requestSeq)
+      // Reconcile once restoration settles so paused videos and cues previously
+      // deferred at a window seam always receive their final translations.
+      const finalPlaybackTime = getActivePlaybackTime(videoId)
+      store.setCurrentTime(finalPlaybackTime)
+      void triggerTranslation(finalPlaybackTime)
       console.log('[BilingualTube] Auto-generated subtitles processed.')
     } catch (error) {
       if (
@@ -629,13 +766,14 @@ async function processTimedtextResponse(params: {
       console.error('[BilingualTube] Punctuation restoration failed:', error)
       // Use original data on failure
       const fallbackCues = sentencesInSubtitles(data, lang)
-      store.setSubtitle({
+      setActiveSubtitle({
         videoId,
         lang,
         text: resp,
         cues: fallbackCues,
         tokens: data,
         mode,
+        restorationFrontierTime: null,
       })
       const playbackTime = getActivePlaybackTime(videoId)
       store.setCurrentTime(playbackTime)
@@ -648,13 +786,14 @@ async function processTimedtextResponse(params: {
     console.log('[BilingualTube] Clean subtitles, grouping into sentences.')
     const rawTokens = data
     data = sentencesInSubtitles(data, lang)
-    store.setSubtitle({
+    setActiveSubtitle({
       videoId,
       lang,
       text: resp,
       cues: data,
       tokens: rawTokens,
       mode,
+      restorationFrontierTime: null,
     })
     timedtextCoordinator.markReady(requestSeq)
     const playbackTime = getActivePlaybackTime(videoId)
@@ -662,13 +801,14 @@ async function processTimedtextResponse(params: {
     await triggerTranslation(playbackTime)
   } else {
     // Manual captions: events are already line-level cues.
-    store.setSubtitle({
+    setActiveSubtitle({
       videoId,
       lang,
       text: resp,
       cues: data,
       tokens: data,
       mode,
+      restorationFrontierTime: null,
     })
     timedtextCoordinator.markReady(requestSeq)
     const playbackTime = getActivePlaybackTime(videoId)
@@ -678,8 +818,45 @@ async function processTimedtextResponse(params: {
   console.log('[BilingualTube] response: ', store.subtitle)
 }
 
+async function hydrateFromTimedtextStash(videoId: string) {
+  const stashed = await timedtextStash.get(videoId)
+  if (!stashed) return
+  if (
+    !isTimedtextForActiveVideo(videoId, getActiveVideoContext()) ||
+    store.subtitle?.videoId === videoId ||
+    !isCaptionsToggleEnabled()
+  ) {
+    return
+  }
+
+  console.log(
+    `[BilingualTube] Hydrating subtitles for video ${videoId} from stashed timedtext.`,
+  )
+  const requestSeq = timedtextCoordinator.beginRequest()
+  if (stashed.type === 'tlang') {
+    await refetchOriginalTimedtext({
+      originalUrl: stashed.originalUrl,
+      videoId: stashed.videoId,
+      rawLang: stashed.rawLang,
+      tlang: stashed.tlang,
+      kind: stashed.kind,
+      requestSeq,
+      fetchImpl: nativeFetch,
+    })
+    return
+  }
+  await commitParsedTimedtext({
+    videoId: stashed.videoId,
+    rawLang: stashed.rawLang,
+    kind: stashed.kind,
+    trackKey: stashed.trackKey,
+    requestSeq,
+    resp: stashed.resp,
+  })
+}
+
 function setupSubtitleUI() {
-  // Hide default subtitle display UI
+  // Hide default subtitle display UI once BilingualTube subtitles are ready
   const style = document.createElement('style')
   style.textContent = globalStyle
   document.head.appendChild(style)
@@ -688,10 +865,17 @@ function setupSubtitleUI() {
   const stopStyleMirror = mirrorNativeCaptionStyle(subtitleOverlay.element)
   let disposed = false
   let hasRenderedCue = false
+  let showingPlaceholder = false
   if (!isLive()) {
     void sendProxyRequest(() => eventMessager.sendMessage('getUiStrings'))
       .then(({ subtitleLoaded }) => {
-        if (!disposed && !hasRenderedCue && !store.subtitle) {
+        if (
+          !disposed &&
+          !hasRenderedCue &&
+          !store.subtitle &&
+          !document.querySelector('#movie_player .ytp-caption-segment')
+        ) {
+          showingPlaceholder = true
           subtitleOverlay.update(subtitleLoaded)
         }
       })
@@ -708,8 +892,9 @@ function setupSubtitleUI() {
     const errorText = translationText ? null : store.translationError
     const displayKey = `${currentDisplayMode}:${currentTargetLanguage ?? ''}`
 
-    // Check if there are changes
+    // Check if there are changes (always clear placeholder on empty reset)
     if (
+      !showingPlaceholder &&
       cue?.text === currentCue?.text &&
       translationText === currentCue?.translated &&
       errorText === currentError &&
@@ -722,6 +907,7 @@ function setupSubtitleUI() {
 
     if (cue) {
       hasRenderedCue = true
+      showingPlaceholder = false
       if (!settingsLoaded) {
         await refreshSubtitleSettings().catch(() => {})
         if (signal.aborted || seq !== renderVersion) {
@@ -750,6 +936,7 @@ function setupSubtitleUI() {
         subtitleOverlay.update(cue.text)
       }
     } else {
+      showingPlaceholder = false
       subtitleOverlay.update('')
     }
     currentCue = cue ? JSON.parse(JSON.stringify(cue)) : null
@@ -869,79 +1056,123 @@ function isChineseVariantConversion(): boolean {
 // backend when credits run out (402), auth fails (401), or rate limits trip (429).
 const translationGate = createTranslationGate({ balanceMode: 'halt' })
 
-// skipWhileRunning drops calls arriving while a translation batch is in
-// flight (stream yields and timeupdate can fire in the same tick).
-const triggerTranslation = skipWhileRunning(async (currentTime: number) => {
-  // Do not start translation while the extension is disabled.
-  if (!subtitlesEnabled || !translationGate.canAttempt()) {
-    return
-  }
-
-  const signal = store.getSignal()
-  const runVersion = translationVersion
-
-  // A video change, disable toggle, or target language switch invalidates this run.
-  const isOutdated = () =>
-    signal.aborted || !subtitlesEnabled || runVersion !== translationVersion
-
-  try {
-    const cues = store.subtitle?.cues ?? []
-    if (!shouldTriggerTranslation(cues, currentTime)) {
-      return
+// Epoch-aware reconciling runner:
+// - Coalesces overlapping triggers while a batch is in flight and runs a
+//   follow-up pass once it settles (never dropping updates on paused videos).
+// - Invalidates on video switch / settings change so a hung translation from an
+//   earlier video can never deadlock subsequent videos.
+// - Applies returned translations into `store` by cue text rather than mutating
+//   detached cue object references captured before streaming punctuation updates.
+const translationRunner = createReconcilingRunner<number>({
+  async run(currentTime, ctx) {
+    if (!subtitlesEnabled || !translationGate.canAttempt()) {
+      return false
     }
 
-    if (isSameLanguage()) {
-      return
-    }
+    const signal = store.getSignal()
+    const isOutdated = () =>
+      ctx.isStale() || signal.aborted || !subtitlesEnabled
 
-    const cuesToTranslate = getCuesToTranslate(cues, currentTime)
-    if (cuesToTranslate.length === 0) {
-      return
-    }
+    try {
+      const subtitle = store.subtitle
+      const cues = subtitle?.cues ?? []
+      const cueOptions = {
+        restorationFrontierTime: subtitle?.restorationFrontierTime,
+      }
+      if (!shouldTriggerTranslation(cues, currentTime, cueOptions)) {
+        return false
+      }
 
-    console.log(`[BilingualTube] Translating ${cuesToTranslate.length} cues`)
+      if (isSameLanguage()) {
+        return false
+      }
 
-    const texts = cuesToTranslate.map((cue) => cue.text)
-    const response = await eventMessager.sendMessage('translate', texts)
-    if (isOutdated()) {
-      return
-    }
-    if (!response.ok) {
-      throw new TranslateError(
-        response.kind,
-        response.message,
-        response.retryAfterMs,
+      const cuesToTranslate = getCuesToTranslate(cues, currentTime, cueOptions)
+      if (cuesToTranslate.length === 0) {
+        return false
+      }
+
+      const texts = cuesToTranslate.map((cue) => cue.text)
+      console.log(`[BilingualTube] Translating ${texts.length} cues`)
+
+      const response = await withTimeout(
+        eventMessager.sendMessage('translate', texts),
+        TRANSLATION_REQUEST_TIMEOUT_MS,
+        () =>
+          new TranslateError(
+            'transient',
+            'Translation request timed out — retrying shortly',
+          ),
       )
-    }
-    const translations = response.texts
+      if (isOutdated()) {
+        return false
+      }
+      if (!response.ok) {
+        throw new TranslateError(
+          response.kind,
+          response.message,
+          response.retryAfterMs,
+        )
+      }
+      const translations = response.texts
 
-    translationGate.recordSuccess()
-    store.setTranslationError(null)
-    cuesToTranslate.forEach((cue, index) => {
-      cue.translated = translations[index]
-    })
-    store.setCurrentTime(store.currentTime)
-
-    console.log(`[BilingualTube] Translated ${cuesToTranslate.length} cues`)
-  } catch (error) {
-    if (isOutdated()) {
-      return
-    }
-
-    const { halted, delayMs, message } = translationGate.recordFailure(error)
-    store.setTranslationError(message)
-
-    if (halted) {
-      console.error(
-        `[BilingualTube] Translation paused (${message}). Switch engine, reconnect, or top up to resume.`,
+      translationGate.recordSuccess()
+      store.setTranslationError(null)
+      store.applyTranslations(
+        texts.map((text, index) => ({
+          text,
+          translated: translations[index],
+        })),
       )
-    } else {
-      console.error(
-        `[BilingualTube] Translation failed (${message}); retrying after ${Math.round(delayMs / 1000)}s.`,
+      const liveTime = getActivePlaybackTime(store.subtitle?.videoId)
+      store.setCurrentTime(liveTime)
+
+      console.log(`[BilingualTube] Translated ${texts.length} cues`)
+
+      // Reconcile immediately if streaming punctuation replaced cues while this
+      // request was in flight, leaving new untranslated texts at the playhead.
+      const liveSubtitle = store.subtitle
+      if (!liveSubtitle) {
+        return false
+      }
+      const liveCueOptions = {
+        restorationFrontierTime: liveSubtitle.restorationFrontierTime,
+      }
+      if (!shouldTriggerTranslation(liveSubtitle.cues, liveTime, liveCueOptions)) {
+        return false
+      }
+      const remaining = getCuesToTranslate(
+        liveSubtitle.cues,
+        liveTime,
+        liveCueOptions,
       )
+      const attemptedTexts = new Set(texts)
+      return remaining.some((cue) => !attemptedTexts.has(cue.text))
+    } catch (error) {
+      if (isOutdated()) {
+        return false
+      }
+
+      const { halted, delayMs, message } = translationGate.recordFailure(error)
+      store.setTranslationError(message)
+
+      if (halted) {
+        console.error(
+          `[BilingualTube] Translation paused (${message}). Switch engine, reconnect, or top up to resume.`,
+        )
+      } else {
+        console.error(
+          `[BilingualTube] Translation failed (${message}); retrying after ${Math.round(delayMs / 1000)}s.`,
+        )
+      }
+      return false
     }
-  }
-}, () => translationVersion)
+  },
+})
+
+function triggerTranslation(currentTime: number): Promise<void> {
+  return translationRunner.schedule(currentTime)
+}
 
 async function refreshSubtitleSettings() {
   const settings = await sendProxyRequest(() =>
@@ -949,25 +1180,27 @@ async function refreshSubtitleSettings() {
   )
   const nextEnabled = settings.enabled ?? true
   const nextTargetLanguage = settings.to ?? getDefaultTargetLanguage()
+  const nextEngine = settings.engine
   const nextDisplayMode: DisplayMode = settings.displayMode ?? 'bilingual'
 
   const languageChanged =
     currentTargetLanguage !== undefined &&
     currentTargetLanguage !== nextTargetLanguage
+  const engineChanged =
+    currentEngine !== undefined && currentEngine !== nextEngine
 
-  if (subtitlesEnabled !== nextEnabled || languageChanged) {
-    translationVersion++
+  if (subtitlesEnabled !== nextEnabled || languageChanged || engineChanged) {
+    translationRunner.invalidate()
   }
 
   subtitlesEnabled = nextEnabled
   currentTargetLanguage = nextTargetLanguage
+  currentEngine = nextEngine
   currentDisplayMode = nextDisplayMode
   settingsLoaded = true
 
-  if (languageChanged && store.subtitle) {
-    for (const cue of store.subtitle.cues) {
-      delete cue.translated
-    }
+  if (languageChanged || engineChanged) {
+    store.clearTranslations()
   }
 
   document.documentElement.setAttribute(
@@ -993,13 +1226,20 @@ function setupTranslationRecoveryListeners() {
   })
 
   document.addEventListener('visibilitychange', () => {
-    if (!subtitlesEnabled || document.visibilityState !== 'visible') {
+    if (
+      !subtitlesEnabled ||
+      document.visibilityState !== 'visible' ||
+      !store.subtitle
+    ) {
       return
     }
 
-    if (translationGate.allowReprobe() && store.subtitle) {
-      void triggerTranslation(getActivePlaybackTime(store.subtitle.videoId))
-    }
+    // Allow 402 balance re-probe after cooldown, and reconcile any untranslated
+    // cue or expired transient/rate-limit backoff when returning to a paused tab.
+    translationGate.allowReprobe()
+    const playbackTime = getActivePlaybackTime(store.subtitle.videoId)
+    store.setCurrentTime(playbackTime)
+    void triggerTranslation(playbackTime)
   })
 }
 
@@ -1014,6 +1254,30 @@ function setupVideoProgressListener(moviePlayer: MoviePlayerElement) {
     // Trigger translation
     void triggerTranslation(currentTime)
   }
+
+  const onMediaSync = () => {
+    if (!store.subtitle) return
+    const playbackTime = getActivePlaybackTime(store.subtitle.videoId)
+    store.setCurrentTime(playbackTime)
+    void triggerTranslation(playbackTime)
+  }
+
+  // YouTube overwrites `#movie_player.addEventListener` with its own player API
+  // event bus (for `onVideoProgress`, etc.), so attach native DOM capture
+  // listeners directly via `EventTarget.prototype` to catch `<video>` events
+  // immediately even if the `<video>` node is replaced.
+  EventTarget.prototype.addEventListener.call(
+    moviePlayer,
+    'seeked',
+    onMediaSync,
+    true,
+  )
+  EventTarget.prototype.addEventListener.call(
+    moviePlayer,
+    'play',
+    onMediaSync,
+    true,
+  )
 
   const tryAttach = () => {
     if (disposed || attached) return
@@ -1032,6 +1296,18 @@ function setupVideoProgressListener(moviePlayer: MoviePlayerElement) {
     if (retryTimer !== null) {
       clearTimeout(retryTimer)
     }
+    EventTarget.prototype.removeEventListener.call(
+      moviePlayer,
+      'seeked',
+      onMediaSync,
+      true,
+    )
+    EventTarget.prototype.removeEventListener.call(
+      moviePlayer,
+      'play',
+      onMediaSync,
+      true,
+    )
     if (attached) {
       moviePlayer.removeEventListener(
         'onVideoProgress',
@@ -1050,6 +1326,19 @@ function setupPageDataUpdatedListener() {
         `[BilingualTube] Navigated to different video, subtitle store reset (active=${activeVideoId ?? '-'}).`,
         previousVideoId,
       )
+    }
+    if (
+      activeVideoId &&
+      store.subtitle?.videoId !== activeVideoId &&
+      isCaptionsToggleEnabled() &&
+      timedtextStash.has(activeVideoId)
+    ) {
+      void hydrateFromTimedtextStash(activeVideoId).catch((error) => {
+        console.error(
+          '[BilingualTube] Unexpected error hydrating stashed timedtext:',
+          error,
+        )
+      })
     }
   }
   document.addEventListener('yt-navigate-finish', onPageDataUpdated)

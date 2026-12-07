@@ -16,19 +16,94 @@ export type SubtitleEntry = {
   mode?: string
   /** Model version tag when processed by `en-punct` or `ja-punct`. */
   modelVersion?: string
+  /**
+   * End timestamp (seconds) of the in-progress punctuation restoration prefix.
+   * Non-null while streaming punctuation so lookahead translation can avoid
+   * translating half-cut frontier cues until the next window completes them.
+   */
+  restorationFrontierTime?: number | null
 }
 
 type Listener = (currentTime: number) => void
+
+const MAX_IN_MEMORY_TRANSLATIONS = 2000
 
 class SubtitleStore {
   subtitle: SubtitleEntry | null = null
   currentTime: number = 0
   translationError: string | null = null
 
+  /**
+   * Text-keyed in-memory translation table so translations survive cue array
+   * replacement during streaming punctuation restoration and back/forward SPA
+   * navigation without mutating detached cue object references.
+   */
+  private translations: Map<string, string> = new Map()
   private listeners: Set<Listener> = new Set()
 
+  private rememberTranslation(text: string, translated: string) {
+    if (!text || !translated) return
+    if (this.translations.has(text)) {
+      this.translations.delete(text)
+    }
+    this.translations.set(text, translated)
+    if (this.translations.size > MAX_IN_MEMORY_TRANSLATIONS) {
+      const oldestKey = this.translations.keys().next().value
+      if (oldestKey !== undefined) {
+        this.translations.delete(oldestKey)
+      }
+    }
+  }
+
   setSubtitle(subtitle: SubtitleEntry) {
+    for (const cue of subtitle.cues) {
+      if (cue.translated) {
+        this.rememberTranslation(cue.text, cue.translated)
+      } else {
+        const cached = this.translations.get(cue.text)
+        if (cached) {
+          cue.translated = cached
+        }
+      }
+    }
     this.subtitle = subtitle
+  }
+
+  /**
+   * Persist translated texts into the in-memory table and hydrate any matching
+   * cues in the *currently active* `store.subtitle.cues` array (never relying
+   * on stale cue object references captured before streaming updates).
+   */
+  applyTranslations(
+    entries: ReadonlyArray<{ text: string; translated?: string }>,
+  ): number {
+    const batch = new Map<string, string>()
+    for (const { text, translated } of entries) {
+      if (!text || !translated) continue
+      this.rememberTranslation(text, translated)
+      batch.set(text, translated)
+    }
+    if (!this.subtitle || batch.size === 0) {
+      return 0
+    }
+    let updatedLiveCues = 0
+    for (const cue of this.subtitle.cues) {
+      const translated = batch.get(cue.text)
+      if (translated && cue.translated !== translated) {
+        cue.translated = translated
+        updatedLiveCues++
+      }
+    }
+    return updatedLiveCues
+  }
+
+  clearTranslations() {
+    this.translations.clear()
+    if (this.subtitle) {
+      for (const cue of this.subtitle.cues) {
+        delete cue.translated
+      }
+    }
   }
 
   setTranslationError(error: string | null) {

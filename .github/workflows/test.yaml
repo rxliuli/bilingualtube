@@ -19,3 +19,5 @@ jobs:
         run: pnpm compile
       - name: Tests
         run: pnpm test
+      - name: E2E tests
+        run: pnpm test:e2e
