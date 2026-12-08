@@ -363,4 +363,125 @@ describe('BilingualTube subtitle & translation lifecycle E2E', () => {
     )
     expect(seekedState.translatedDisplay).toBe('block')
   })
+
+  // Direct reproduction of the 1N2SuEfsT0c@2867s bug:
+  // Manual captions with inline styling (italics/bold/color `pPenId`) split one
+  // displayed line into multiple `segs` with no `tOffsetMs`. Previously,
+  // `convertYoutubeToStandardFormat` turned each seg into a separate cue with
+  // `end = tStartMs + 0` (0ms duration), causing `findMatchingSubtitle` to skip
+  // "And in case you forgot, the church doesn’t make" and "my", showing only
+  // "rules." while sending 3 broken fragments to the translator.
+  it('displays and translates complete manual caption lines with styled multi-seg runs without skipping fragments', async () => {
+    harness.registerTimedtextFixture('styledManualVid', {
+      events: [
+        {
+          tStartMs: 2860583,
+          dDurationMs: 4967,
+          segs: [
+            {
+              utf8: 'Nononono, you’re not just metagaming, you are flat-out redefining the nature of this war.',
+            },
+          ],
+        },
+        {
+          tStartMs: 2865550,
+          dDurationMs: 2800,
+          segs: [
+            { utf8: 'And in case you forgot, the church doesn’t make ' },
+            { utf8: 'my' },
+            { utf8: ' rules.' },
+          ],
+        },
+        {
+          tStartMs: 2869000,
+          dDurationMs: 2500,
+          segs: [
+            { utf8: 'You said' },
+            { utf8: ' ' },
+            { utf8: 'he’d' },
+            { utf8: ' come.' },
+          ],
+        },
+      ],
+    })
+
+    const watch = await harness.openWatchPage('styledManualVid', 2861)
+    await watch.triggerTimedtext({ videoId: 'styledManualVid', lang: 'en' })
+
+    await watch.waitForOverlay(
+      (s) =>
+        s.original ===
+          'Nononono, you’re not just metagaming, you are flat-out redefining the nature of this war.' &&
+        s.translated.startsWith('ZH:Nononono'),
+      'preceding line rendered',
+    )
+
+    // Advance into the styled multi-seg cue at 2866.2s.
+    await watch.emitProgress(2866.2)
+    const styledState = await watch.waitForOverlay(
+      (s) =>
+        s.original ===
+          'And in case you forgot, the church doesn’t make my rules.' &&
+        s.translated ===
+          'ZH:And in case you forgot, the church doesn’t make my rules.',
+      'complete styled sentence rendered without skipping',
+    )
+    expect(styledState.translatedDisplay).toBe('block')
+
+    // Advance into the cue with a whitespace-only separator seg at 2870s.
+    await watch.emitProgress(2870.0)
+    const spacedState = await watch.waitForOverlay(
+      (s) =>
+        s.original === 'You said he’d come.' &&
+        s.translated === 'ZH:You said he’d come.',
+      'whitespace-only seg preserved between styled runs',
+    )
+    expect(spacedState.translatedDisplay).toBe('block')
+  })
+
+  // Regression: Manual captions with simultaneous same-tStartMs events (e.g.
+  // overlapping speakers or on-screen sign + dialogue) or missing `dDurationMs`
+  // previously had their first event crushed to 0ms duration and skipped.
+  it('displays simultaneous same-timestamp manual captions and events missing dDurationMs', async () => {
+    harness.registerTimedtextFixture('simultaneousManualVid', {
+      events: [
+        {
+          tStartMs: 10000,
+          dDurationMs: 3000,
+          segs: [{ utf8: '[Sign: Church HQ]' }],
+        },
+        {
+          tStartMs: 10000,
+          dDurationMs: 3000,
+          segs: [{ utf8: 'Speaker: Wait a second!' }],
+        },
+        {
+          tStartMs: 14000,
+          // dDurationMs intentionally omitted
+          segs: [{ utf8: 'Line without explicit duration.' }],
+        },
+      ],
+    })
+
+    const watch = await harness.openWatchPage('simultaneousManualVid', 11)
+    await watch.triggerTimedtext({ videoId: 'simultaneousManualVid', lang: 'en' })
+
+    const dualState = await watch.waitForOverlay(
+      (s) =>
+        s.original.includes('[Sign: Church HQ]') &&
+        s.original.includes('Speaker: Wait a second!') &&
+        s.translated.includes('ZH:'),
+      'both simultaneous lines displayed together',
+    )
+    expect(dualState.translatedDisplay).toBe('block')
+
+    await watch.emitProgress(15)
+    const noDurState = await watch.waitForOverlay(
+      (s) =>
+        s.original === 'Line without explicit duration.' &&
+        s.translated === 'ZH:Line without explicit duration.',
+      'event without dDurationMs displayed',
+    )
+    expect(noDurState.translatedDisplay).toBe('block')
+  })
 })

@@ -1,6 +1,104 @@
 import { isCensorToken, type TimedToken } from './PunctuationRestorationModel'
-import type { GetTimedtextResp } from './youtube-types'
+import type { GetTimedtextResp, TimedtextEvent } from './youtube-types'
 import { normalizeLanguageCode } from '@/lib/translate/lang'
+
+const DEFAULT_MISSING_DURATION_MS = 3000
+const SIMULTANEOUS_MANUAL_EVENT_WINDOW_MS = 150
+
+interface TimedSegGroup {
+  offsetMs: number
+  text: string
+}
+
+interface NormalizedEvent {
+  tStartMs: number
+  dDurationMs?: number
+  groups: TimedSegGroup[]
+}
+
+function normalizeCaptionText(raw: string): string {
+  return raw.replace(/[ \t]*\n[ \t]*/g, ' ').trim()
+}
+
+/**
+ * Group consecutive `segs` inside a single YouTube `json3` event by monotonic
+ * effective `tOffsetMs` BEFORE stripping whitespace.
+ *
+ * - Rich-formatted manual captions (italics, bold, `pPenId` colors) emit
+ *   multiple simultaneous `segs` with no `tOffsetMs` (and sometimes
+ *   whitespace-only separator segs). Joining raw `utf8` verbatim keeps the
+ *   complete sentence intact with proper spacing instead of shattering earlier
+ *   runs into 0ms skipped fragments.
+ * - Word-timed ASR events occasionally omit `tOffsetMs` on a mid-event seg
+ *   (inheriting the previous seg's offset rather than jumping back to 0ms).
+ *   Tracking a monotonic offset prevents backward time jumps and negative
+ *   token durations.
+ */
+function groupEventSegments(
+  rawSegs: NonNullable<TimedtextEvent['segs']>,
+  mergeAllSegs: boolean,
+): TimedSegGroup[] {
+  if (mergeAllSegs) {
+    const text = normalizeCaptionText(rawSegs.map((s) => s.utf8).join(''))
+    return text ? [{ offsetMs: 0, text }] : []
+  }
+
+  const rawGroups: Array<{ offsetMs: number; rawText: string }> = []
+  let currentOffsetMs = 0
+  for (const seg of rawSegs) {
+    const offsetMs =
+      typeof seg.tOffsetMs === 'number' && Number.isFinite(seg.tOffsetMs)
+        ? Math.max(currentOffsetMs, seg.tOffsetMs)
+        : currentOffsetMs
+    currentOffsetMs = offsetMs
+
+    const last = rawGroups[rawGroups.length - 1]
+    if (last && last.offsetMs === offsetMs) {
+      last.rawText += seg.utf8
+    } else {
+      rawGroups.push({ offsetMs, rawText: seg.utf8 })
+    }
+  }
+
+  return rawGroups
+    .map((group) => ({
+      offsetMs: group.offsetMs,
+      text: normalizeCaptionText(group.rawText),
+    }))
+    .filter((group) => group.text !== '')
+}
+
+function normalizeTimedtextEvents(
+  youtubeSubtitles: GetTimedtextResp,
+  mergeAllSegs: boolean,
+): NormalizedEvent[] {
+  const normalized: NormalizedEvent[] = []
+  let needsSort = false
+  let prevStartMs = -Infinity
+
+  for (const event of youtubeSubtitles.events ?? []) {
+    if (!event?.segs || event.segs.length === 0) continue
+    if (typeof event.tStartMs !== 'number' || !Number.isFinite(event.tStartMs)) {
+      continue
+    }
+    const groups = groupEventSegments(event.segs, mergeAllSegs)
+    if (groups.length === 0) continue
+    if (event.tStartMs < prevStartMs) {
+      needsSort = true
+    }
+    prevStartMs = event.tStartMs
+    normalized.push({
+      tStartMs: event.tStartMs,
+      dDurationMs: event.dDurationMs,
+      groups,
+    })
+  }
+
+  if (needsSort) {
+    normalized.sort((a, b) => a.tStartMs - b.tStartMs)
+  }
+  return normalized
+}
 
 /**
  * Convert YouTube subtitle format to standard timed token format
@@ -8,61 +106,63 @@ import { normalizeLanguageCode } from '@/lib/translate/lang'
 export function convertYoutubeToStandardFormat(
   youtubeSubtitles: GetTimedtextResp,
 ): TimedToken[] {
-  const events = youtubeSubtitles.events
-    .map((event) => ({
-      ...event,
-      segs: event.segs?.filter((seg) => seg.utf8.trim() !== '') ?? [],
-    }))
-    .filter((event) => event.segs.length > 0)
+  const events = normalizeTimedtextEvents(youtubeSubtitles, false)
   return events
     .flatMap((event, i) => {
-      const segs = event.segs ?? []
-      const prevSegs = i > 0 ? (events[i - 1]?.segs ?? []) : []
+      const groups = event.groups
+      const prevGroups = i > 0 ? (events[i - 1]?.groups ?? []) : []
       let seg0HangoverLen: 0 | 1 | 2 = 0
-      if (i > 0 && segs.length > 0) {
-        const seg0Text = segs[0]!.utf8.replaceAll('\n', ' ').trim()
+      if (i > 0 && groups.length > 0) {
+        const seg0Text = groups[0]!.text
         if (!isStageTagToken(seg0Text)) {
-          const off0 = segs[0]!.tOffsetMs ?? 0
-          if (segs.length >= 2) {
-            const off1 = segs[1]!.tOffsetMs ?? 0
+          const off0 = groups[0]!.offsetMs
+          if (groups.length >= 2) {
+            const off1 = groups[1]!.offsetMs
             const dt1 = off1 - off0
             if (dt1 >= 990 && dt1 <= 1085) {
               seg0HangoverLen = 1
-            } else if (segs.length >= 3 && dt1 <= 600) {
-              const off2 = segs[2]!.tOffsetMs ?? 0
+            } else if (groups.length >= 3 && dt1 <= 600) {
+              const off2 = groups[2]!.offsetMs
               const dt2 = off2 - off1
               if (dt2 >= 990 && dt2 <= 1085) {
                 seg0HangoverLen = 2
               }
             }
           } else if (
-            segs.length === 1 &&
-            prevSegs.length >= 2 &&
+            groups.length === 1 &&
+            prevGroups.length >= 2 &&
             (!/\s/.test(seg0Text) || isCensorToken(seg0Text))
           ) {
             seg0HangoverLen = 1
           }
         }
       }
-      return segs.map((seg, k) => {
-        const start = event.tStartMs + (seg.tOffsetMs ?? 0)
-        const nextSeg = segs[k + 1]
-        const nextEvent = events[i + 1]
+      const rawEventEnd =
+        typeof event.dDurationMs === 'number' && event.dDurationMs > 0
+          ? event.tStartMs + event.dDurationMs
+          : null
+      const nextEvent = events[i + 1]
+
+      return groups.map((group, k) => {
+        const start = event.tStartMs + group.offsetMs
+        const nextGroup = groups[k + 1]
         let end: number
-        if (nextSeg) {
-          end = event.tStartMs + (nextSeg.tOffsetMs ?? 0)
-        } else if (nextEvent) {
-          end = Math.min(
-            event.tStartMs + (event.dDurationMs ?? 0),
-            nextEvent.tStartMs,
-          )
+        if (nextGroup) {
+          end = Math.max(start, event.tStartMs + nextGroup.offsetMs)
+        } else if (rawEventEnd !== null && nextEvent) {
+          end = Math.max(start, Math.min(rawEventEnd, nextEvent.tStartMs))
+        } else if (rawEventEnd !== null) {
+          end = Math.max(start, rawEventEnd)
         } else {
-          end = event.tStartMs + (event.dDurationMs ?? 0)
+          end =
+            nextEvent && nextEvent.tStartMs > start
+              ? nextEvent.tStartMs
+              : start + DEFAULT_MISSING_DURATION_MS
         }
         return {
           start: start / 1000,
           end: end / 1000,
-          text: seg.utf8.replaceAll('\n', ' ').trim(),
+          text: group.text,
           ...(k === 0 && seg0HangoverLen > 0
             ? { hangoverLen: seg0HangoverLen }
             : {}),
@@ -70,6 +170,78 @@ export function convertYoutubeToStandardFormat(
       })
     })
     .filter((t) => t.text !== '')
+}
+
+/**
+ * Convert a manual (non-ASR) YouTube `json3` caption track into clean,
+ * positive-duration display cues:
+ * - Joins all styled/karaoke `segs` inside each event into one line
+ * - Merges simultaneous events starting within `150ms` of each other (e.g.
+ *   dual speakers or on-screen sign + dialogue) so neither is crushed to 0ms
+ * - Safely handles missing `dDurationMs` and out-of-order events
+ */
+export function convertYoutubeManualSubtitles(
+  youtubeSubtitles: GetTimedtextResp,
+): TimedToken[] {
+  const events = normalizeTimedtextEvents(youtubeSubtitles, true)
+  const merged: Array<{
+    tStartMs: number
+    rawEndMs: number | null
+    lines: string[]
+  }> = []
+
+  for (const event of events) {
+    const text = event.groups[0]?.text
+    if (!text) continue
+    const rawEndMs =
+      typeof event.dDurationMs === 'number' && event.dDurationMs > 0
+        ? event.tStartMs + event.dDurationMs
+        : null
+    const prev = merged[merged.length - 1]
+    if (
+      prev &&
+      event.tStartMs - prev.tStartMs <= SIMULTANEOUS_MANUAL_EVENT_WINDOW_MS
+    ) {
+      if (!prev.lines.includes(text)) {
+        prev.lines.push(text)
+      }
+      if (rawEndMs !== null) {
+        prev.rawEndMs =
+          prev.rawEndMs !== null ? Math.max(prev.rawEndMs, rawEndMs) : rawEndMs
+      }
+    } else {
+      merged.push({
+        tStartMs: event.tStartMs,
+        rawEndMs,
+        lines: [text],
+      })
+    }
+  }
+
+  return merged.map((entry, i) => {
+    const next = merged[i + 1]
+    const startMs = entry.tStartMs
+    let endMs: number
+    if (entry.rawEndMs !== null && next) {
+      endMs = Math.max(
+        startMs + 1,
+        Math.min(entry.rawEndMs, next.tStartMs),
+      )
+    } else if (entry.rawEndMs !== null) {
+      endMs = Math.max(startMs + 1, entry.rawEndMs)
+    } else {
+      endMs =
+        next && next.tStartMs > startMs
+          ? next.tStartMs
+          : startMs + DEFAULT_MISSING_DURATION_MS
+    }
+    return {
+      start: startMs / 1000,
+      end: endMs / 1000,
+      // Single-line separator keeps line-numbered LLM/Bing translators aligned 1:1.
+      text: entry.lines.join(' / '),
+    }
+  })
 }
 
 const CJK_LANGS = new Set(['zh-Hans', 'zh-Hant', 'ja', 'ko'])

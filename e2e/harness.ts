@@ -696,7 +696,9 @@ export async function createExtensionHarness(): Promise<ExtensionHarness> {
         () =>
           document.documentElement.getAttribute('data-bilingualtube-enabled') ===
             'true' &&
-          document.querySelector('#bilingual-tube-subtitle-overlay') !== null,
+          document.querySelector('#bilingual-tube-subtitle-overlay') !== null &&
+          ((window as any).__ytMock?.getState?.().progressListenerCount ?? 0) >
+            0,
         { timeout: 15_000 },
       )
 

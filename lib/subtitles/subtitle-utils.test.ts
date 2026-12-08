@@ -1,5 +1,6 @@
 import { assert, describe, expect, it } from 'vitest'
 import {
+  convertYoutubeManualSubtitles,
   convertYoutubeToStandardFormat,
   findUnpunctuatedSpans,
   hasMissingPunctuation,
@@ -115,6 +116,152 @@ describe('subtitle-utils', () => {
       expect(split[1]!.hangoverLen).toBeUndefined()
       expect(split[0]!.end).toBeGreaterThanOrEqual(split[0]!.start)
       expect(split[1]!.end).toBeGreaterThanOrEqual(split[1]!.start)
+    })
+
+    // Regression: 1N2SuEfsT0c@2867s — inline-styled manual captions split one
+    // sentence into multiple segs with no tOffsetMs (e.g. italic "my").
+    it('merges simultaneous same-offset styled segs and preserves whitespace-only separators', () => {
+      const resp: GetTimedtextResp = {
+        events: [
+          {
+            tStartMs: 2865550,
+            dDurationMs: 2800,
+            segs: [
+              { utf8: 'And in case you forgot, the church doesn’t make ' },
+              { utf8: 'my' },
+              { utf8: ' rules.' },
+            ],
+          },
+          {
+            tStartMs: 2869000,
+            dDurationMs: 2000,
+            segs: [
+              { utf8: 'You said' },
+              { utf8: ' ' },
+              { utf8: 'he’d' },
+              { utf8: ' come.' },
+            ],
+          },
+        ],
+      }
+
+      const std = convertYoutubeToStandardFormat(resp)
+      expect(std).toEqual([
+        {
+          start: 2865.55,
+          end: 2868.35,
+          text: 'And in case you forgot, the church doesn’t make my rules.',
+        },
+        {
+          start: 2869,
+          end: 2871,
+          text: 'You said he’d come.',
+        },
+      ])
+    })
+
+    // Regression: timedtext-22V3rKriX60.json Event 142 — ASR seg omitting
+    // tOffsetMs mid-event inherits the previous seg's offset instead of 0ms.
+    it('inherits previous tOffsetMs when a mid-event seg omits it (never negative duration)', () => {
+      const resp: GetTimedtextResp = {
+        events: [
+          {
+            tStartMs: 351360,
+            dDurationMs: 4160,
+            segs: [
+              { utf8: 'by' },
+              { utf8: ' I', tOffsetMs: 1500 },
+              { utf8: " don't" },
+              { utf8: ' know', tOffsetMs: 1559 },
+            ],
+          },
+          {
+            tStartMs: 352979,
+            dDurationMs: 2000,
+            segs: [{ utf8: 'next' }],
+          },
+        ],
+      }
+
+      const tokens = convertYoutubeToStandardFormat(resp)
+      expect(
+        tokens.map(({ start, end, text }) => ({ start, end, text })),
+      ).toEqual([
+        { start: 351.36, end: 352.86, text: 'by' },
+        { start: 352.86, end: 352.919, text: "I don't" },
+        { start: 352.919, end: 352.979, text: 'know' },
+        { start: 352.979, end: 354.979, text: 'next' },
+      ])
+    })
+
+    it('normalizes manual captions: merges karaoke segs, simultaneous events, out-of-order events, and missing dDurationMs', () => {
+      const resp: GetTimedtextResp = {
+        events: [
+          // Out of order: 14s placed before 10s
+          {
+            tStartMs: 14000,
+            // Missing dDurationMs -> falls back to +3s
+            segs: [{ utf8: 'Line without duration.' }],
+          },
+          {
+            tStartMs: 10000,
+            dDurationMs: 3000,
+            segs: [{ utf8: '[Sign: Church HQ]' }],
+          },
+          {
+            tStartMs: 10040,
+            dDurationMs: 2500,
+            segs: [{ utf8: 'Speaker: ' }, { utf8: 'Wait!', tOffsetMs: 300 }],
+          },
+          // Duplicate simultaneous text should not repeat
+          {
+            tStartMs: 10050,
+            dDurationMs: 2000,
+            segs: [{ utf8: '[Sign: Church HQ]' }],
+          },
+        ],
+      }
+
+      const cues = convertYoutubeManualSubtitles(resp)
+      expect(cues).toEqual([
+        {
+          start: 10,
+          end: 13,
+          text: '[Sign: Church HQ] / Speaker: Wait!',
+        },
+        {
+          start: 14,
+          end: 17,
+          text: 'Line without duration.',
+        },
+      ])
+    })
+
+    it('preserves monotonic non-negative timestamps across every real YouTube json3 fixture', () => {
+      const fixtures = import.meta.glob('./assets/*.json', {
+        eager: true,
+        import: 'default',
+      }) as Record<string, GetTimedtextResp>
+      const names = Object.keys(fixtures)
+      expect(names.length).toBeGreaterThan(10)
+
+      for (const [name, resp] of Object.entries(fixtures)) {
+        const tokens = convertYoutubeToStandardFormat(resp)
+        expect(tokens.length, `${name} should produce tokens`).toBeGreaterThan(0)
+        for (let i = 0; i < tokens.length; i++) {
+          const cur = tokens[i]!
+          expect(
+            cur.end,
+            `${name} token #${i} (${cur.text}) must not have negative duration`,
+          ).toBeGreaterThanOrEqual(cur.start)
+          if (i > 0) {
+            expect(
+              cur.start,
+              `${name} token #${i} (${cur.text}) start must be monotonic`,
+            ).toBeGreaterThanOrEqual(tokens[i - 1]!.start)
+          }
+        }
+      }
     })
   })
   describe('hasMissingPunctuation', () => {

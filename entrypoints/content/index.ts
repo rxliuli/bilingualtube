@@ -14,6 +14,7 @@ import {
 } from '@/lib/translate/lang'
 import type { DisplayMode } from '@/lib/settings'
 import {
+  convertYoutubeManualSubtitles,
   convertYoutubeToStandardFormat,
   resolveSubtitleTrack,
   sentencesInSubtitles,
@@ -800,13 +801,15 @@ async function commitParsedTimedtext(params: {
     store.setCurrentTime(playbackTime)
     await triggerTranslation(playbackTime)
   } else {
-    // Manual captions: events are already line-level cues.
+    // Manual captions: events are line-level cues (possibly containing styled
+    // multi-seg runs or simultaneous same-timestamp lines).
+    const manualCues = convertYoutubeManualSubtitles(resp)
     setActiveSubtitle({
       videoId,
       lang,
       text: resp,
-      cues: data,
-      tokens: data,
+      cues: manualCues,
+      tokens: manualCues,
       mode,
       restorationFrontierTime: null,
     })
