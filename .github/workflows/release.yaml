@@ -86,7 +86,8 @@ jobs:
   safari:
     needs: version
     if: needs.version.outputs.changed == 'true'
-    runs-on: macos-26
+    # Xcode 27 (macOS 27 SDK) — aligns with the xcode-27 runner used across Safari extensions.
+    runs-on: xcode-27
     continue-on-error: true
     steps:
       - uses: actions/checkout@v5
